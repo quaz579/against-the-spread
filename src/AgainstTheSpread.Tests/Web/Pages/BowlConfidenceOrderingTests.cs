@@ -40,8 +40,25 @@ public class BowlConfidenceOrderingTests : TestContext
         }
     }
 
+    [Theory]
+    [InlineData(3, 5, new[] { 1, 2, 4, 5, 3, 6 })]
+    [InlineData(5, 3, new[] { 1, 2, 5, 3, 4, 6 })]
+    public void ChangingConfidenceInsertsAndShiftsInterveningGames(int from, int to, int[] expected)
+    {
+        var cut = RenderComponent<AgainstTheSpread.Web.Pages.BowlPicks>();
+        cut.Find("#userName").Change("Test User");
+        cut.Find("button.btn-primary.btn-lg").Click();
+        cut.Find($"#confidence-{from}").Change(to.ToString());
+        var cards = cut.FindAll(".bowl-game-card");
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Contains($"Game {expected[i]}:", cards[i].TextContent);
+            Assert.Equal((i + 1).ToString(), cards[i].QuerySelector("select option:checked")!.GetAttribute("value"));
+        }
+    }
+
     [Fact]
-    public void ChangingConfidenceSwapsRanksAndPreservesSelections()
+    public void ChangingConfidencePreservesSelections()
     {
         var cut = RenderComponent<AgainstTheSpread.Web.Pages.BowlPicks>();
         cut.Find("#userName").Change("Test User");
@@ -52,7 +69,7 @@ public class BowlConfidenceOrderingTests : TestContext
         gameOne.QuerySelectorAll(".btn-group-vertical button")[2].Click();
         cut.Find("#confidence-1").Change("40");
         var cards = cut.FindAll(".bowl-game-card");
-        Assert.Contains("Game 40:", cards[0].TextContent);
+        Assert.Contains("Game 2:", cards[0].TextContent);
         Assert.Contains("Game 1:", cards[39].TextContent);
         Assert.Equal("1", cards[0].QuerySelector("select option:checked")!.GetAttribute("value"));
         Assert.Equal("40", cards[39].QuerySelector("select option:checked")!.GetAttribute("value"));

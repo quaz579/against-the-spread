@@ -114,7 +114,7 @@
             <h5>📋 Instructions</h5>
             <ul class="mb-0">
                 <li><strong>Spread Pick:</strong> Select who you think will cover the spread</li>
-                <li><strong>Confidence:</strong> Games are ordered from 1 (least confident) to @bowlLines.TotalGames (most confident). Changing a number swaps the two games.</li>
+                <li><strong>Confidence:</strong> Games are ordered from 1 (least confident) to @bowlLines.TotalGames (most confident). Changing a number moves that game and shifts the games in between.</li>
                 <li><strong>Outright Winner:</strong> Select who you think will win the game</li>
                 <li>Sum of confidence points must equal @ExpectedConfidenceSum</li>
             </ul>
@@ -349,8 +349,14 @@
         var pick = GetOrCreatePick(gameNumber);
         if (pick.ConfidencePoints != confidence)
         {
-            var otherPick = picks.Values.Single(p => p.ConfidencePoints == confidence);
-            otherPick.ConfidencePoints = pick.ConfidencePoints;
+            var previousConfidence = pick.ConfidencePoints;
+            foreach (var other in picks.Values.Where(p => p.GameNumber != gameNumber))
+            {
+                if (previousConfidence < confidence && other.ConfidencePoints > previousConfidence && other.ConfidencePoints <= confidence)
+                    other.ConfidencePoints--;
+                else if (previousConfidence > confidence && other.ConfidencePoints >= confidence && other.ConfidencePoints < previousConfidence)
+                    other.ConfidencePoints++;
+            }
             pick.ConfidencePoints = confidence;
             InvalidateGeneratedWorkbook();
         }
