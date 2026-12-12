@@ -101,7 +101,7 @@ echo -e "${YELLOW}Starting SWA CLI...${NC}"
 if check_port 4280; then
     echo -e "${YELLOW}⚠️  SWA CLI is already running on port 4280${NC}"
 else
-    swa start http://localhost:5158 --api-location http://localhost:7071 --port 4280 > /tmp/swa-e2e.log 2>&1 &
+    swa start http://localhost:5158 --api-devserver-url http://localhost:7071 --port 4280 > /tmp/swa-e2e.log 2>&1 &
     
     # Wait for SWA CLI to be ready
     echo "Waiting for SWA CLI to start..."
