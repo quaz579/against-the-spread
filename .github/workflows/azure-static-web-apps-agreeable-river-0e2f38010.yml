@@ -59,8 +59,8 @@ jobs:
         run: ./stop-e2e.sh
 
   build_and_deploy_job:
-    # PRs validate only; deploy production only from main after validation.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    # Same-repository PRs deploy previews; only main pushes or dispatches deploy production.
+    if: (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository) || (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push'))
     needs: validate
     runs-on: ubuntu-latest
     name: Build and Deploy Original Static Web App
