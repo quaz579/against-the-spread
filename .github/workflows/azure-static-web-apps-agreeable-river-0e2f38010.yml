@@ -18,8 +18,12 @@ permissions:
 jobs:
   validate:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      AzureWebJobsStorage: UseDevelopmentStorage=true
+      AZURE_STORAGE_CONNECTION_STRING: UseDevelopmentStorage=true
+      FUNCTIONS_WORKER_RUNTIME: dotnet-isolated
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -55,7 +59,8 @@ jobs:
         run: ./stop-e2e.sh
 
   build_and_deploy_job:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    # Same-repository PRs deploy previews; only main pushes or dispatches deploy production.
+    if: (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository) || (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push'))
     needs: validate
     runs-on: ubuntu-latest
     name: Build and Deploy Original Static Web App
