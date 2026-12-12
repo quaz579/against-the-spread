@@ -46,21 +46,19 @@ test.describe('Complete bowl user flow', () => {
     expect(validation.isValid).toBe(true);
   });
 
-  test('rejects duplicate confidence values without skipping', async ({ page }) => {
+  test('swaps confidence ranks while preserving picks', async ({ page }) => {
     const bowlPicksPage = new BowlPicksPage(page);
     await bowlPicksPage.goto();
     await bowlPicksPage.enterName('Validation Test User');
     await bowlPicksPage.selectYearAndContinue(TEST_YEAR);
     expect(await bowlPicksPage.getGameCount()).toBeGreaterThanOrEqual(2);
 
-    await bowlPicksPage.selectSpreadPick(1, true);
-    await bowlPicksPage.selectConfidence(1, 1);
-    await bowlPicksPage.selectOutrightWinner(1, true);
-    await bowlPicksPage.selectSpreadPick(2, false);
-    await bowlPicksPage.selectConfidence(2, 1);
-    await bowlPicksPage.selectOutrightWinner(2, false);
-
-    expect(await bowlPicksPage.hasDuplicateConfidenceWarning()).toBe(true);
-    expect(await bowlPicksPage.isDownloadButtonEnabled()).toBe(false);
+    await page.locator('#confidence-1').locator('xpath=ancestor::div[contains(@class,"bowl-game-card")]').locator('.bowl-control--spread button').first().click();
+    await page.locator('#confidence-1').selectOption('2');
+    await expect(page.locator('.bowl-game-card').first().locator('select')).toHaveId('confidence-2');
+    await expect(page.locator('#confidence-2')).toHaveValue('1');
+    await expect(page.locator('#confidence-1')).toHaveValue('2');
+    await expect(page.locator('#confidence-1').locator('xpath=ancestor::div[contains(@class,"bowl-game-card")]').locator('.bowl-control--spread button').first()).toHaveAttribute('aria-pressed', 'true');
+    expect(await bowlPicksPage.hasDuplicateConfidenceWarning()).toBe(false);
   });
 });
