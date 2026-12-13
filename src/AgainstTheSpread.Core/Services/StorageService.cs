@@ -299,8 +299,22 @@ public class StorageService : IStorageService
     }
 
     /// <summary>
-    /// Checks if bowl lines are available for a specific year
+    /// Retrieves the original stored season workbook; returns null when missing.
     /// </summary>
+    public async Task<byte[]?> GetBowlLinesWorkbookAsync(int year, CancellationToken cancellationToken = default)
+    {
+        var blob = _containerClient.GetBlobClient($"{BowlLinesFolder}/bowls-{year}.xlsx");
+        try
+        {
+            var result = await blob.DownloadContentAsync(cancellationToken);
+            return result.Value.Content.ToArray();
+        }
+        catch (Azure.RequestFailedException ex) when (ex.Status == 404)
+        {
+            return null;
+        }
+    }
+
     public async Task<bool> BowlLinesExistAsync(
         int year,
         CancellationToken cancellationToken = default)

@@ -14,7 +14,8 @@ public interface IBowlExcelService
     Task<BowlLines> ParseBowlLinesAsync(Stream excelStream, int? year = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Generates an Excel file with user's bowl picks in the required format
+    /// Generates picks only when the ordered workbook slate matches the stored season JSON.
+    /// Dates are excluded; game number, favorite, underdog and spread must match exactly.
     /// </summary>
-    Task<byte[]> GenerateBowlPicksExcelAsync(BowlUserPicks userPicks, CancellationToken cancellationToken = default);
+    Task<byte[]> GenerateBowlPicksExcelAsync(BowlUserPicks userPicks, Stream seasonLines, BowlLines storedLines, CancellationToken cancellationToken = default);
 }

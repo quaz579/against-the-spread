@@ -124,6 +124,9 @@ secrets.json
 test-output/
 *.xlsx
 !reference-docs/*.xlsx
+# Original reference contains private metadata; use the sanitized embedded layout.
+reference-docs/Bowl-Template-2026.xlsx
+!src/AgainstTheSpread.Core/Resources/BowlPicksLayout.xlsx
 
 ## Playwright
 test-results/

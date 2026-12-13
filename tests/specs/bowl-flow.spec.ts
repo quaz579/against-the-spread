@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import * as fs from 'fs';
 import { cleanupDownloads, getDefaultDownloadDir, waitForDownloadAndSave } from '../helpers/download-helper';
 import { validateBowlPicksExcel } from '../helpers/excel-validator';
-import { seedAzuriteFixtures } from '../helpers/seed-azurite-fixtures';
+import { bowlLines, seedAzuriteFixtures } from '../helpers/seed-azurite-fixtures';
 import { BowlPicksPage } from '../pages/bowl-picks-page';
 
 const TEST_NAME = 'Bowl E2E Test User';
@@ -27,7 +27,7 @@ test.describe('Complete bowl user flow', () => {
 
     expect(await bowlPicksPage.areGamesLoaded()).toBe(true);
     const gameCount = await bowlPicksPage.getGameCount();
-    expect(gameCount).toBeGreaterThanOrEqual(3);
+    expect(gameCount).toBe(bowlLines().Games.length);
 
     const expectedPicks = await bowlPicksPage.makeAllPicks(gameCount);
     await page.locator('#confidence-1').selectOption('3');
@@ -46,7 +46,7 @@ test.describe('Complete bowl user flow', () => {
     );
     expect(fs.existsSync(downloadPath)).toBe(true);
 
-    const validation = await validateBowlPicksExcel(downloadPath, TEST_NAME, expectedPicks);
+    const validation = await validateBowlPicksExcel(downloadPath, TEST_NAME, expectedPicks, bowlLines().Games);
     expect(validation.errors).toEqual([]);
     expect(validation.isValid).toBe(true);
   });

@@ -29,4 +29,9 @@
     <ProjectReference Include="..\AgainstTheSpread.Web\AgainstTheSpread.Web.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="../../reference-docs/Bowl-Lines-2.xlsx" Link="Fixtures/Bowl-Lines-2.xlsx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../reference-docs/Bowl Lines Test.xlsx" Link="Fixtures/Bowl Lines Test.xlsx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../AgainstTheSpread.Core/Resources/BowlPicksLayout.xlsx" Link="Fixtures/Bowl-Template-2026.xlsx" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

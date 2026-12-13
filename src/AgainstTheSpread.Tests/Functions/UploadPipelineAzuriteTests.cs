@@ -1,4 +1,5 @@
 using AgainstTheSpread.Core.Services;
+using AgainstTheSpread.Core.Models;
 using AgainstTheSpread.Functions;
 using AgainstTheSpread.Functions.Authentication;
 using AgainstTheSpread.Web.Services;
@@ -65,7 +66,8 @@ public sealed class UploadPipelineAzuriteTests : IDisposable
             bowlExcel,
             storage,
             authorization);
-        var handler = new FunctionUploadHandler(weeklyFunction, bowlFunction);
+        var handler = new FunctionUploadHandler(weeklyFunction, bowlFunction,
+            new BowlPicksFunction(NullLogger<BowlPicksFunction>.Instance, bowlExcel, storage));
         api = new ApiService(
             new HttpClient(handler) { BaseAddress = new Uri("https://integration.test/") },
             NullLogger<ApiService>.Instance);
@@ -133,6 +135,56 @@ public sealed class UploadPipelineAzuriteTests : IDisposable
         stored!.Games.Should().ContainSingle();
         stored.Games[0].BowlName.Should().Be("Integration Bowl");
         storedWorkbook.Should().Equal(workbook);
+    }
+
+    [Fact]
+    public async Task BowlExport_RealStoredWorkbook_ReadsSeasonAndPreservesBlobs()
+    {
+        // Explicit development storage only. The request year differs from the fixture's
+        // season to prove the function uses the requested blob, not a packaged slate.
+        const int year = 2098;
+        var workbook = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
+        using var upload = new MemoryStream(workbook);
+        await storage.UploadBowlLinesAsync(upload, year);
+        var originalJson = await DownloadBlob($"bowl-lines/bowls-{year}.json");
+        var lines = await storage.GetBowlLinesAsync(year);
+        var picks = new BowlUserPicks
+        {
+            Name = "Azurite Entrant", Year = year, TotalGames = lines!.TotalGames,
+            Picks = lines.Games.Select(g => new BowlPick
+            {
+                GameNumber = g.GameNumber, SpreadPick = g.Favorite,
+                OutrightWinner = g.Underdog, ConfidencePoints = g.GameNumber
+            }).Reverse().ToList()
+        };
+
+        var bytes = await api.SubmitBowlPicksAsync(picks);
+
+        bytes.Should().NotBeNull();
+        using var result = new ExcelPackage(new MemoryStream(bytes!));
+        var sheet = result.Workbook.Worksheets[0];
+        sheet.Cells[6, 3].Text.Should().Be("Washington");
+        sheet.Cells[6, 7].Text.Should().Be("Washington");
+        sheet.Cells[9, 5].Text.Should().Be("at");
+        sheet.Cells[40, 6].Text.Should().Be("Wake Forest");
+        sheet.Cells[41, 8].GetValue<int>().Should().Be(630);
+        (await storage.GetBowlLinesWorkbookAsync(year)).Should().Equal(workbook);
+        (await DownloadBlob($"bowl-lines/bowls-{year}.json")).Should().Equal(originalJson);
+
+        // A stale selection is rejected; the source workbook and JSON remain untouched.
+        picks.Picks[0].SpreadPick = "Tulsa";
+        (await api.SubmitBowlPicksAsync(picks)).Should().BeNull();
+        (await DownloadBlob($"bowl-lines/bowls-{year}.xlsx")).Should().Equal(workbook);
+        (await DownloadBlob($"bowl-lines/bowls-{year}.json")).Should().Equal(originalJson);
+
+        // JSON alone is insufficient: the original XLSX must exist.
+        var blob = new BlobContainerClient(ConnectionString, "gamefiles")
+            .GetBlobClient($"bowl-lines/bowls-{year}.xlsx");
+        await blob.DeleteAsync();
+        (await storage.GetBowlLinesWorkbookAsync(year)).Should().BeNull();
+        picks.Picks[0].SpreadPick = lines.Games.Last().Favorite;
+        (await api.SubmitBowlPicksAsync(picks)).Should().BeNull();
+        (await DownloadBlob($"bowl-lines/bowls-{year}.json")).Should().Equal(originalJson);
     }
 
     public void Dispose()
@@ -234,11 +286,13 @@ public sealed class UploadPipelineAzuriteTests : IDisposable
     {
         private readonly UploadLinesFunction weekly;
         private readonly UploadBowlLinesFunction bowl;
+        private readonly BowlPicksFunction bowlPicks;
 
-        public FunctionUploadHandler(UploadLinesFunction weekly, UploadBowlLinesFunction bowl)
+        public FunctionUploadHandler(UploadLinesFunction weekly, UploadBowlLinesFunction bowl, BowlPicksFunction bowlPicks)
         {
             this.weekly = weekly;
             this.bowl = bowl;
+            this.bowlPicks = bowlPicks;
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -248,7 +302,9 @@ public sealed class UploadPipelineAzuriteTests : IDisposable
             var functionRequest = await CreateRequest(request, cancellationToken);
             var response = request.RequestUri!.AbsolutePath.EndsWith("/upload-lines", StringComparison.Ordinal)
                 ? await weekly.Run(functionRequest, cancellationToken)
-                : await bowl.Run(functionRequest, cancellationToken);
+                : request.RequestUri.AbsolutePath.EndsWith("/bowl-picks", StringComparison.Ordinal)
+                    ? await bowlPicks.SubmitBowlPicks(functionRequest, cancellationToken)
+                    : await bowl.Run(functionRequest, cancellationToken);
             response.Body.Position = 0;
             using var responseBody = new MemoryStream();
             await response.Body.CopyToAsync(responseBody, cancellationToken);
@@ -256,7 +312,9 @@ public sealed class UploadPipelineAzuriteTests : IDisposable
             {
                 Content = new ByteArrayContent(responseBody.ToArray())
                 {
-                    Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json") }
+                    Headers = { ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                        response.Headers.TryGetValues("Content-Type", out var contentTypes)
+                            ? contentTypes.Single() : "application/json") }
                 }
             };
         }
