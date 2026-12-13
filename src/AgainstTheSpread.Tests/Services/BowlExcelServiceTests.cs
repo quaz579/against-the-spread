@@ -180,6 +180,24 @@ public class BowlExcelServiceTests
     }
 
     [Fact]
+    public async Task ParseBowlLinesAsync_RealBowlLines2File_UsesSectionDates()
+    {
+        using var stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
+        var result = await _service.ParseBowlLinesAsync(stream, 2025);
+        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 13));
+        result.Games[1].GameDate.Should().Be(new DateTime(2025, 12, 16));
+    }
+
+    [Fact]
+    public async Task ParseBowlLinesAsync_UnknownDate_RetainsLegacyUtcNowFallback()
+    {
+        using var stream = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        var before = DateTime.UtcNow;
+        var result = await _service.ParseBowlLinesAsync(stream, 2025);
+        result.Games[0].GameDate.Should().BeOnOrAfter(before).And.BeOnOrBefore(DateTime.UtcNow);
+    }
+
+    [Fact]
     public async Task ParseBowlLinesAsync_RealBowlLines2File_ParsesCorrectly()
     {
         using var fileStream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));

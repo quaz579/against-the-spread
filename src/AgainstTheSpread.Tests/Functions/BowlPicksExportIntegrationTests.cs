@@ -130,6 +130,21 @@ public class BowlPicksExportIntegrationTests
         sheet.Cells[6, 3].Text.Should().NotBe("Tulsa");
     }
 
+    [Fact]
+    public async Task SpreadFormats_PreserveTemplateWhenExactAndDoNotRoundFractions()
+    {
+        var workbook = Fixture("Bowl-Lines-2.xlsx");
+        var picks = await Picks(workbook);
+        using var input = new MemoryStream(workbook);
+        var bytes = await excel.GenerateBowlPicksExcelAsync(picks, input);
+        using var output = new ExcelPackage(new MemoryStream(bytes));
+        using var reference = new ExcelPackage(new MemoryStream(Fixture("Bowl-Template-2026.xlsx")));
+        var actual = output.Workbook.Worksheets[0];
+        actual.Cells[6, 4].GetValue<decimal>().Should().Be(-8.5m);
+        actual.Cells[6, 4].Text.Should().Be("-8.5");
+        actual.Cells[7, 4].Style.Numberformat.Format.Should().Be(reference.Workbook.Worksheets[0].Cells[7, 4].Style.Numberformat.Format);
+    }
+
     [Theory]
     [InlineData(5)]
     [InlineData(10)]

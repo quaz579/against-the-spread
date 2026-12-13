@@ -66,6 +66,7 @@ public class BowlExcelService : IBowlExcelService
             throw new FormatException("Missing vs/at column in Bowl Lines file.");
 
         var games = new List<(BowlGame Game, string Venue)>();
+        DateTime? sectionDate = null;
         for (var r = header + 1; r <= sheet.Dimension!.End.Row; r++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -73,14 +74,25 @@ public class BowlExcelService : IBowlExcelService
             var dog = sheet.Cells[r, underdog].Text.Trim();
             var spread = sheet.Cells[r, line].Value;
             var location = venue > 0 ? sheet.Cells[r, venue].Text.Trim() : "vs";
-            // Date headings and spacer rows have no game cells.
-            if (fav.Length == 0 && dog.Length == 0 && (spread == null || spread is string text && string.IsNullOrWhiteSpace(text)) && (venue == 0 || location.Length == 0)) continue;
+            // Section headings precede the game columns; blank spacer rows retain the date.
+            if (fav.Length == 0 && dog.Length == 0 && (spread == null || spread is string text && string.IsNullOrWhiteSpace(text)) && (venue == 0 || location.Length == 0))
+            {
+                for (var c = 1; c < favorite; c++)
+                {
+                    var heading = sheet.Cells[r, c].Text.Trim();
+                    if (heading.Length == 0) continue;
+                    sectionDate = DateTime.TryParse(heading, CultureInfo.InvariantCulture, DateTimeStyles.None, out var headingDate) ? headingDate : null;
+                    break;
+                }
+                continue;
+            }
             if (fav.Length == 0 || dog.Length == 0 ||
                 !TryReadSpread(spread, out var points) ||
                 (location != "vs" && location != "at"))
                 throw new FormatException($"Incomplete or invalid bowl game at row {r}.");
             var number = games.Count + 1;
-            var gameDate = new DateTime(year, 1, 1);
+            // Preserve the legacy non-nullable model's UTC-now fallback for unknown dates.
+            var gameDate = sectionDate ?? DateTime.UtcNow;
             if (date > 0 && DateTime.TryParse(sheet.Cells[r, date].Text, out var parsed)) gameDate = parsed;
             games.Add((new BowlGame
             {
@@ -159,9 +171,9 @@ public class BowlExcelService : IBowlExcelService
             var row = firstRow + i;
             sheet.Cells[row, 3].Value = game.Favorite;
             sheet.Cells[row, 4].Value = game.Line;
-            // Sample rows mix integer and half-point formats; reusing an integer
-            // format would visibly round an authoritative half-point spread.
-            sheet.Cells[row, 4].Style.Numberformat.Format = "General";
+            // Keep the template format only when its displayed number is exact.
+            if (!decimal.TryParse(sheet.Cells[row, 4].Text, NumberStyles.Number, CultureInfo.CurrentCulture, out var displayed) || displayed != game.Line)
+                sheet.Cells[row, 4].Style.Numberformat.Format = "General";
             sheet.Cells[row, 5].Value = venue;
             sheet.Cells[row, 6].Value = game.Underdog;
             sheet.Cells[row, 7].Value = pick.SpreadPick;
