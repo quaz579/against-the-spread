@@ -1,6 +1,7 @@
 using AgainstTheSpread.Core.Interfaces;
 using AgainstTheSpread.Core.Models;
 using OfficeOpenXml;
+using System.Globalization;
 
 namespace AgainstTheSpread.Core.Services;
 
@@ -21,170 +22,160 @@ public class BowlExcelService : IBowlExcelService
     public async Task<BowlLines> ParseBowlLinesAsync(Stream excelStream, int? year = null, CancellationToken cancellationToken = default)
     {
         using var package = new ExcelPackage(excelStream);
-        var worksheet = package.Workbook.Worksheets[0];
-
-        var bowlLines = new BowlLines
+        var season = year ?? DateTime.UtcNow.Year;
+        return await Task.FromResult(new BowlLines
         {
-            Games = new List<BowlGame>(),
+            Year = season,
             UploadedAt = DateTime.UtcNow,
-            Year = year ?? DateTime.UtcNow.Year
-        };
+            Games = ReadGames(package, season, cancellationToken).Select(g => g.Game).ToList()
+        });
+    }
 
-        // Find header row - look for "Bowl Name" or similar
-        int headerRow = 0;
-        int bowlNameCol = 0;
-        int favoriteCol = 0;
-        int lineCol = 0;
-        int underdogCol = 0;
-        int dateCol = 0;
-
-        for (int row = 1; row <= 20; row++)
+    private static List<(BowlGame Game, string Venue)> ReadGames(ExcelPackage package, int year, CancellationToken cancellationToken)
+    {
+        if (package.Workbook.Worksheets.Count == 0)
+            throw new FormatException("Bowl lines workbook has no worksheet.");
+        var sheet = package.Workbook.Worksheets[0];
+        int header = 0, favorite = 0, line = 0, underdog = 0, venue = 0, bowl = 0, date = 0;
+        for (var r = 1; r <= Math.Min(20, sheet.Dimension?.End.Row ?? 0); r++)
         {
-            for (int col = 1; col <= 15; col++)
+            // All column headers must belong to the same row.
+            favorite = line = underdog = venue = bowl = date = 0;
+            for (var c = 1; c <= Math.Min(15, sheet.Dimension!.End.Column); c++)
             {
-                var cellValue = worksheet.Cells[row, col].Text?.Trim();
-                if (cellValue != null && 
-                    cellValue.Contains("Bowl", StringComparison.OrdinalIgnoreCase) &&
-                    cellValue.Contains("Name", StringComparison.OrdinalIgnoreCase))
+                switch (sheet.Cells[r, c].Text.Trim().ToLowerInvariant())
                 {
-                    headerRow = row;
-                    bowlNameCol = col;
-                }
-                else if (cellValue?.Equals("Favorite", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    if (headerRow == 0) headerRow = row;
-                    favoriteCol = col;
-                }
-                else if (cellValue?.Equals("Line", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    lineCol = col;
-                }
-                else if (cellValue?.Contains("Under", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    underdogCol = col;
-                }
-                else if (cellValue?.Contains("Date", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    dateCol = col;
+                    case "favorite": favorite = c; break;
+                    case "line": line = c; break;
+                    case "underdog": case "under dog": underdog = c; break;
+                    case "vs/at": venue = c; break;
+                    case "bowl name": bowl = c; break;
+                    case "date": date = c; break;
                 }
             }
-            if (headerRow > 0 && favoriteCol > 0 && lineCol > 0 && underdogCol > 0) break;
+            if (favorite > 0 && underdog > 0)
+            {
+                if (line == 0 && underdog > favorite + 1) line = favorite + 1;
+                if (line > 0) { header = r; break; }
+            }
         }
-
-        if (favoriteCol == 0 || lineCol == 0 || underdogCol == 0)
-        {
+        if (header == 0)
             throw new FormatException("Could not find required columns in Bowl Lines file.");
-        }
+        // The actual season format is D:G, including a required vs/at column.
+        if (favorite == 4 && underdog == 7 && venue != 6)
+            throw new FormatException("Missing vs/at column in Bowl Lines file.");
 
-        // Parse games
-        int gameNumber = 0;
-        var endRow = worksheet.Dimension?.End.Row ?? headerRow;
-        for (int row = headerRow + 1; row <= endRow; row++)
+        var games = new List<(BowlGame Game, string Venue)>();
+        for (var r = header + 1; r <= sheet.Dimension!.End.Row; r++)
         {
-            var favoriteValue = worksheet.Cells[row, favoriteCol].Text?.Trim();
-            if (string.IsNullOrEmpty(favoriteValue)) continue;
-
-            var lineText = worksheet.Cells[row, lineCol].Text?.Trim();
-            var underdog = worksheet.Cells[row, underdogCol].Text?.Trim();
-            var bowlName = bowlNameCol > 0 ? worksheet.Cells[row, bowlNameCol].Text?.Trim() : $"Bowl Game {gameNumber + 1}";
-            var dateText = dateCol > 0 ? worksheet.Cells[row, dateCol].Text?.Trim() : null;
-
-            if (string.IsNullOrEmpty(lineText) || string.IsNullOrEmpty(underdog))
-                continue;
-
-            if (!decimal.TryParse(lineText, out decimal line))
-                continue;
-
-            gameNumber++;
-            DateTime gameDate = DateTime.UtcNow;
-            if (!string.IsNullOrEmpty(dateText) && DateTime.TryParse(dateText, out DateTime parsedDate))
+            cancellationToken.ThrowIfCancellationRequested();
+            var fav = sheet.Cells[r, favorite].Text.Trim();
+            var dog = sheet.Cells[r, underdog].Text.Trim();
+            var spread = sheet.Cells[r, line].Value;
+            var location = venue > 0 ? sheet.Cells[r, venue].Text.Trim() : "vs";
+            // Date headings and spacer rows have no game cells.
+            if (fav.Length == 0 && dog.Length == 0 && (spread == null || spread is string text && string.IsNullOrWhiteSpace(text)) && (venue == 0 || location.Length == 0)) continue;
+            if (fav.Length == 0 || dog.Length == 0 ||
+                !TryReadSpread(spread, out var points) ||
+                (location != "vs" && location != "at"))
+                throw new FormatException($"Incomplete or invalid bowl game at row {r}.");
+            var number = games.Count + 1;
+            var gameDate = new DateTime(year, 1, 1);
+            if (date > 0 && DateTime.TryParse(sheet.Cells[r, date].Text, out var parsed)) gameDate = parsed;
+            games.Add((new BowlGame
             {
-                gameDate = parsedDate;
+                GameNumber = number,
+                BowlName = bowl > 0 ? sheet.Cells[r, bowl].Text.Trim() : $"Bowl Game {number}",
+                Favorite = fav, Line = points, Underdog = dog, GameDate = gameDate
+            }, location));
+        }
+        if (games.Count == 0) throw new FormatException("No bowl games found in Excel file.");
+        return games;
+    }
+
+    private static bool TryReadSpread(object? value, out decimal points)
+    {
+        // Excel numeric values are independent of culture and display formatting.
+        if (value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal)
+        {
+            try
+            {
+                points = Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+                return true;
             }
-
-            var game = new BowlGame
-            {
-                GameNumber = gameNumber,
-                BowlName = bowlName ?? $"Bowl Game {gameNumber}",
-                Favorite = favoriteValue,
-                Line = line,
-                Underdog = underdog,
-                GameDate = gameDate
-            };
-
-            bowlLines.Games.Add(game);
+            catch (OverflowException) { }
         }
-
-        if (bowlLines.Games.Count == 0)
-        {
-            throw new FormatException("No bowl games found in Excel file.");
-        }
-
-        return await Task.FromResult(bowlLines);
+        // Text accepts a sign and decimal point, never ambiguous group separators.
+        const NumberStyles textStyle = NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite |
+                                       NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+        points = default;
+        return value is string text && decimal.TryParse(text, textStyle, CultureInfo.InvariantCulture, out points);
     }
 
     /// <summary>
-    /// Generates an Excel file with user's bowl picks in the template format.
-    /// Format based on "Bowl Template" with columns:
-    /// - Game info
-    /// - Winner against spread
-    /// - Confidence points
-    /// - Outright winner
+    /// Uses the stored season workbook as the authoritative slate and the embedded
+    /// sanitized workbook only for presentation. No games come from the layout.
     /// </summary>
-    public async Task<byte[]> GenerateBowlPicksExcelAsync(BowlUserPicks userPicks, CancellationToken cancellationToken = default)
+    public Task<byte[]> GenerateBowlPicksExcelAsync(BowlUserPicks userPicks, Stream seasonLines, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(userPicks);
+        ArgumentNullException.ThrowIfNull(seasonLines);
         if (!userPicks.IsValid())
-        {
             throw new ArgumentException($"Invalid bowl picks: {userPicks.GetValidationError()}", nameof(userPicks));
-        }
 
-        using var package = new ExcelPackage();
-        var worksheet = package.Workbook.Worksheets.Add("Bowl Picks");
-
-        // Row 1: User name in yellow cell
-        worksheet.Cells[1, 1].Value = "Name:";
-        worksheet.Cells[1, 2].Value = userPicks.Name;
-        worksheet.Cells[1, 2].Style.Fill.PatternType = OfficeOpenXml.Style.ExcelFillStyle.Solid;
-        worksheet.Cells[1, 2].Style.Fill.BackgroundColor.SetColor(System.Drawing.Color.Yellow);
-
-        // Row 2: Empty
-        
-        // Row 3: Headers
-        worksheet.Cells[3, 1].Value = "Game #";
-        worksheet.Cells[3, 2].Value = "Winner vs Spread";
-        worksheet.Cells[3, 3].Value = "Confidence";
-        worksheet.Cells[3, 4].Value = "Outright Winner";
-
-        // Bold headers
-        worksheet.Cells[3, 1, 3, 4].Style.Font.Bold = true;
-
-        // Rows 4+: Picks sorted by game number
-        var sortedPicks = userPicks.Picks.OrderBy(p => p.GameNumber).ToList();
-        int row = 4;
-        foreach (var pick in sortedPicks)
+        using var source = new ExcelPackage(seasonLines);
+        var games = ReadGames(source, userPicks.Year, cancellationToken);
+        if (games.Count != userPicks.TotalGames ||
+            userPicks.Picks.Select(p => p.GameNumber).Distinct().Count() != games.Count)
+            throw new ArgumentException("Picks do not match the stored bowl slate.", nameof(userPicks));
+        var picks = userPicks.Picks.ToDictionary(p => p.GameNumber);
+        foreach (var (game, _) in games)
         {
-            worksheet.Cells[row, 1].Value = pick.GameNumber;
-            worksheet.Cells[row, 2].Value = pick.SpreadPick;
-            worksheet.Cells[row, 3].Value = pick.ConfidencePoints;
-            worksheet.Cells[row, 4].Value = pick.OutrightWinner;
-            row++;
+            var pick = picks[game.GameNumber];
+            if ((pick.SpreadPick != game.Favorite && pick.SpreadPick != game.Underdog) ||
+                (pick.OutrightWinner != game.Favorite && pick.OutrightWinner != game.Underdog))
+                throw new ArgumentException($"Invalid team selection for game {game.GameNumber} in the stored bowl slate.", nameof(userPicks));
         }
 
-        // Validation row (sum of confidence points)
-        int sumRow = row + 1;
-        worksheet.Cells[sumRow, 2].Value = "Total Confidence:";
-        worksheet.Cells[sumRow, 3].Formula = $"SUM(C4:C{row - 1})";
+        using var layout = typeof(BowlExcelService).Assembly.GetManifestResourceStream(
+            "AgainstTheSpread.Core.Resources.BowlPicksLayout.xlsx")
+            ?? throw new InvalidOperationException("Embedded bowl picks layout is missing.");
+        using var package = new ExcelPackage(layout);
+        var sheet = package.Workbook.Worksheets[0];
+        const int firstRow = 6;
+        const int layoutGames = 40;
+        // Insert/delete before the footer so merges, notes and formatting travel with it.
+        if (games.Count > layoutGames)
+            sheet.InsertRow(firstRow + layoutGames, games.Count - layoutGames, firstRow + layoutGames - 1);
+        else if (games.Count < layoutGames)
+            sheet.DeleteRow(firstRow + games.Count, layoutGames - games.Count);
 
-        // Conditional formatting for validation (use dynamic expected sum)
-        var validationCell = worksheet.Cells[sumRow, 3];
-        var cf = worksheet.ConditionalFormatting.AddEqual(validationCell);
-        cf.Formula = userPicks.ExpectedConfidenceSum.ToString();
-        cf.Style.Fill.PatternType = OfficeOpenXml.Style.ExcelFillStyle.Solid;
-        cf.Style.Fill.BackgroundColor.Color = System.Drawing.Color.Green;
-
-        // Auto-fit columns
-        worksheet.Cells[worksheet.Dimension.Address].AutoFitColumns();
-
-        return await Task.FromResult(package.GetAsByteArray());
+        sheet.Cells[3, 3].Value = $"Name: {userPicks.Name}";
+        for (var i = 0; i < games.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (game, venue) = games[i];
+            var pick = picks[game.GameNumber];
+            var row = firstRow + i;
+            sheet.Cells[row, 3].Value = game.Favorite;
+            sheet.Cells[row, 4].Value = game.Line;
+            // Sample rows mix integer and half-point formats; reusing an integer
+            // format would visibly round an authoritative half-point spread.
+            sheet.Cells[row, 4].Style.Numberformat.Format = "General";
+            sheet.Cells[row, 5].Value = venue;
+            sheet.Cells[row, 6].Value = game.Underdog;
+            sheet.Cells[row, 7].Value = pick.SpreadPick;
+            sheet.Cells[row, 8].Value = pick.ConfidencePoints;
+            sheet.Cells[row, 9].Value = pick.OutrightWinner;
+        }
+        var sumRow = firstRow + games.Count;
+        sheet.Cells[sumRow, 8].Formula = $"SUM(H{firstRow}:H{sumRow - 1})";
+        foreach (var rule in sheet.ConditionalFormatting)
+        {
+            rule.Address = new ExcelAddress($"H{sumRow}");
+            ((OfficeOpenXml.ConditionalFormatting.Contracts.IExcelConditionalFormattingWithFormula)rule).Formula = userPicks.ExpectedConfidenceSum.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        package.Workbook.Calculate();
+        return Task.FromResult(package.GetAsByteArray());
     }
 }

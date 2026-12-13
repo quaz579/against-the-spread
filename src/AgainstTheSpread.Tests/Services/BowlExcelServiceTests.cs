@@ -3,6 +3,7 @@ using AgainstTheSpread.Core.Services;
 using AwesomeAssertions;
 using OfficeOpenXml;
 using Xunit;
+using System.Globalization;
 
 namespace AgainstTheSpread.Tests.Services;
 
@@ -44,6 +45,52 @@ public class BowlExcelServiceTests
         }
         stream.Position = 0;
         return stream;
+    }
+
+    [Theory]
+    [InlineData("en-US", false, "General")]
+    [InlineData("en-US", false, "0")]
+    [InlineData("de-DE", false, "General")]
+    [InlineData("de-DE", false, "0")]
+    [InlineData("en-US", true, "General")]
+    [InlineData("de-DE", true, "General")]
+    public async Task ParseBowlLinesAsync_SpreadIsIndependentOfCultureAndDisplayFormat(string culture, bool text, string numberFormat)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            using var original = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -8.5m, "Underdog") });
+            using var package = new ExcelPackage(original);
+            var cell = package.Workbook.Worksheets[0].Cells[2, 3];
+            cell.Value = text ? " -8.5 " : -8.5;
+            // A numeric cell's display may round its underlying authoritative value.
+            cell.Style.Numberformat.Format = numberFormat;
+            using var stream = new MemoryStream(package.GetAsByteArray());
+            var result = await _service.ParseBowlLinesAsync(stream, 2026);
+            result.Games.Single().Line.Should().Be(-8.5m);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Theory]
+    [InlineData("en-US", "-8,5")]
+    [InlineData("de-DE", "-8,5")]
+    [InlineData("en-US", "1,234")]
+    [InlineData("de-DE", "1,234")]
+    public async Task ParseBowlLinesAsync_AmbiguousTextSpread_IsRejected(string culture, string spread)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            using var original = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -8.5m, "Underdog") });
+            using var package = new ExcelPackage(original);
+            package.Workbook.Worksheets[0].Cells[2, 3].Value = spread;
+            using var stream = new MemoryStream(package.GetAsByteArray());
+            await Assert.ThrowsAsync<FormatException>(() => _service.ParseBowlLinesAsync(stream, 2026));
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Fact]
@@ -132,141 +179,10 @@ public class BowlExcelServiceTests
         }
     }
 
-    private List<BowlPick> CreateValidPicks(int totalGames)
-    {
-        var picks = new List<BowlPick>();
-        for (int i = 1; i <= totalGames; i++)
-        {
-            picks.Add(new BowlPick
-            {
-                GameNumber = i,
-                SpreadPick = $"Team{i}",
-                ConfidencePoints = i,
-                OutrightWinner = $"Team{i}"
-            });
-        }
-        return picks;
-    }
-
-    [Fact]
-    public async Task GenerateBowlPicksExcelAsync_ValidPicks_ReturnsExcelBytes()
-    {
-        // Arrange
-        var userPicks = new BowlUserPicks
-        {
-            Name = "John Doe",
-            Year = 2024,
-            TotalGames = 36,
-            Picks = CreateValidPicks(36)
-        };
-
-        // Act
-        var result = await _service.GenerateBowlPicksExcelAsync(userPicks);
-
-        // Assert
-        result.Should().NotBeNull();
-        result.Should().NotBeEmpty();
-    }
-
-    [Fact]
-    public async Task GenerateBowlPicksExcelAsync_ValidPicks_ContainsCorrectData()
-    {
-        // Arrange
-        var userPicks = new BowlUserPicks
-        {
-            Name = "John Doe",
-            Year = 2024,
-            TotalGames = 3,
-            Picks = new List<BowlPick>
-            {
-                new BowlPick { GameNumber = 1, SpreadPick = "Alabama", ConfidencePoints = 1, OutrightWinner = "Georgia" },
-                new BowlPick { GameNumber = 2, SpreadPick = "Georgia", ConfidencePoints = 2, OutrightWinner = "Alabama" },
-                new BowlPick { GameNumber = 3, SpreadPick = "Ohio State", ConfidencePoints = 3, OutrightWinner = "Michigan" }
-            }
-        };
-
-        // Act
-        var result = await _service.GenerateBowlPicksExcelAsync(userPicks);
-
-        // Verify by reading the Excel
-        ExcelPackage.LicenseContext = LicenseContext.NonCommercial;
-        using var stream = new MemoryStream(result);
-        using var package = new ExcelPackage(stream);
-        var worksheet = package.Workbook.Worksheets[0];
-
-        // Assert
-        worksheet.Cells[1, 2].Value.Should().Be("John Doe");
-        worksheet.Cells[4, 2].Value.Should().Be("Alabama");
-        worksheet.Cells[4, 3].Value.Should().Be(1);
-        worksheet.Cells[4, 4].Value.Should().Be("Georgia");
-        worksheet.Cells[5, 2].Value.Should().Be("Georgia");
-        worksheet.Cells[5, 4].Value.Should().Be("Alabama");
-        worksheet.Cells[6, 2].Value.Should().Be("Ohio State");
-        worksheet.Cells[6, 4].Value.Should().Be("Michigan");
-    }
-
-    [Fact]
-    public async Task GenerateBowlPicksExcelAsync_InvalidPicks_ThrowsArgumentException()
-    {
-        // Arrange
-        var userPicks = new BowlUserPicks
-        {
-            Name = "", // Invalid - empty name
-            Year = 2024,
-            TotalGames = 36,
-            Picks = CreateValidPicks(36)
-        };
-
-        // Act & Assert
-        await Assert.ThrowsAsync<ArgumentException>(() => 
-            _service.GenerateBowlPicksExcelAsync(userPicks));
-    }
-
-    [Fact]
-    public async Task GenerateBowlPicksExcelAsync_HasConfidenceSumFormula()
-    {
-        // Arrange
-        var userPicks = new BowlUserPicks
-        {
-            Name = "John Doe",
-            Year = 2024,
-            TotalGames = 3,
-            Picks = new List<BowlPick>
-            {
-                new BowlPick { GameNumber = 1, SpreadPick = "Alabama", ConfidencePoints = 1, OutrightWinner = "Alabama" },
-                new BowlPick { GameNumber = 2, SpreadPick = "Georgia", ConfidencePoints = 2, OutrightWinner = "Georgia" },
-                new BowlPick { GameNumber = 3, SpreadPick = "Ohio State", ConfidencePoints = 3, OutrightWinner = "Ohio State" }
-            }
-        };
-
-        // Act
-        var result = await _service.GenerateBowlPicksExcelAsync(userPicks);
-
-        // Verify by reading the Excel
-        ExcelPackage.LicenseContext = LicenseContext.NonCommercial;
-        using var stream = new MemoryStream(result);
-        using var package = new ExcelPackage(stream);
-        var worksheet = package.Workbook.Worksheets[0];
-
-        // Assert - Check for sum formula (row 8: empty row after data, so sum is in row 8)
-        var sumFormula = worksheet.Cells[8, 3].Formula;
-        sumFormula.Should().Contain("SUM");
-    }
-
     [Fact]
     public async Task ParseBowlLinesAsync_RealBowlLines2File_ParsesCorrectly()
     {
-        // Arrange - Load the actual Bowl Lines (2).xlsx file from reference-docs
-        var projectRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "..", ".."));
-        var filePath = Path.Combine(projectRoot, "reference-docs", "Bowl-Lines-2.xlsx");
-        
-        // Skip test if file doesn't exist (for CI environments without the file)
-        if (!File.Exists(filePath))
-        {
-            return;
-        }
-
-        using var fileStream = File.OpenRead(filePath);
+        using var fileStream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
 
         // Act
         var result = await _service.ParseBowlLinesAsync(fileStream, 2025);

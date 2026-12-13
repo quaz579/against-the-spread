@@ -82,11 +82,14 @@ public interface IStorageService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Checks if bowl lines are available for a specific year
+    /// Retrieves the original season lines workbook, or null if it is missing.
+    /// This is game data, not the export layout template.
     /// </summary>
-    /// <param name="year">Year</param>
-    /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns>True if bowl lines exist</returns>
+    Task<byte[]?> GetBowlLinesWorkbookAsync(int year, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks if bowl lines are available for a specific year.
+    /// </summary>
     Task<bool> BowlLinesExistAsync(
         int year,
         CancellationToken cancellationToken = default);
