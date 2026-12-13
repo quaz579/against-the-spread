@@ -1,4 +1,6 @@
 import * as ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import { promises as fs } from 'fs';
 
 /**
  * Validation result from Excel file checks
@@ -146,7 +148,14 @@ export interface BowlValidationResult {
   expectedConfidenceSum: number;
 }
 
-const BOWL_HEADERS = ['Game #', 'Winner vs Spread', 'Confidence', 'Outright Winner'] as const;
+export interface ExpectedBowlGame {
+  Favorite: string;
+  Line: number;
+  VsAt: string;
+  Underdog: string;
+}
+
+const BOWL_HEADERS = ['Favorite', null, null, 'Underdog', 'Winner Against the Spread', 'Confidence Points', 'Outright Winner'] as const;
 
 function isBlankCellValue(value: unknown): boolean {
   return value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
@@ -163,7 +172,7 @@ function rowHasAnyValue(row: ExcelJS.Row): boolean {
 }
 
 function rowHasGameData(row: ExcelJS.Row): boolean {
-  return [1, 2, 3, 4].some(column => !isBlankCellValue(row.getCell(column).value));
+  return [3, 4, 5, 6, 7, 8, 9].some(column => !isBlankCellValue(row.getCell(column).value));
 }
 
 function observedValue(value: unknown): string {
@@ -176,7 +185,8 @@ function observedValue(value: unknown): string {
 export async function validateBowlPicksExcel(
   filePath: string,
   expectedName: string,
-  expectedPicks: readonly ExpectedBowlPick[]
+  expectedPicks: readonly ExpectedBowlPick[],
+  expectedGames: readonly ExpectedBowlGame[]
 ): Promise<BowlValidationResult> {
   const errors: string[] = [];
   const expectedGameCount = expectedPicks.length;
@@ -185,8 +195,21 @@ export async function validateBowlPicksExcel(
   let confidenceSum = 0;
 
   try {
+    // ExcelJS expects the literal r:id attribute, although the stored layout
+    // uses an equivalent ns1:id binding. Normalize only the in-memory copy.
+    const archive = await JSZip.loadAsync(await fs.readFile(filePath));
+    const workbookPart = archive.file('xl/workbook.xml');
+    if (!workbookPart) throw new Error('Missing xl/workbook.xml');
+    let xml = await workbookPart.async('string');
+    const relationshipNamespace = /xmlns:([\w]+)="http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships"/g;
+    const prefixes = [...xml.matchAll(relationshipNamespace)].map(match => match[1]);
+    xml = xml.replace(relationshipNamespace, 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
+    for (const prefix of prefixes) {
+      xml = xml.replace(new RegExp(`\\b${prefix}:id=`, 'g'), 'r:id=');
+    }
+    archive.file('xl/workbook.xml', xml);
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.readFile(filePath);
+    await workbook.xlsx.load(await archive.generateAsync({ type: 'arraybuffer' }));
 
     const worksheet = workbook.worksheets[0];
     if (!worksheet) {
@@ -199,31 +222,19 @@ export async function validateBowlPicksExcel(
       };
     }
 
-    const nameLabel = worksheet.getCell('A1').value;
-    if (nameLabel !== 'Name:') {
-      errors.push(`A1 should be "Name:" but was "${observedValue(nameLabel)}"`);
+    const actualName = worksheet.getCell('C3').value;
+    if (actualName !== `Name: ${expectedName}`) {
+      errors.push(`C3 name should be "Name: ${expectedName}" but was "${observedValue(actualName)}"`);
     }
-
-    const actualName = worksheet.getCell('B1').value;
-    if (actualName !== expectedName) {
-      errors.push(`B1 name should be "${expectedName}" but was "${observedValue(actualName)}"`);
-    }
-
-    if (rowHasAnyValue(worksheet.getRow(2))) {
-      errors.push('Row 2 should be empty');
-    }
-
     BOWL_HEADERS.forEach((expectedHeader, index) => {
-      const cell = worksheet.getRow(3).getCell(index + 1);
+      const cell = worksheet.getRow(5).getCell(index + 3);
       if (cell.value !== expectedHeader) {
-        errors.push(
-          `Header ${cell.address} should be "${expectedHeader}" but was "${observedValue(cell.value)}"`
-        );
+        errors.push(`Header ${cell.address} should be "${expectedHeader}" but was "${observedValue(cell.value)}"`);
       }
     });
 
     const gameRows: ExcelJS.Row[] = [];
-    for (let rowNumber = 4; rowNumber <= worksheet.rowCount; rowNumber++) {
+    for (let rowNumber = 6; rowNumber < 6 + expectedGameCount; rowNumber++) {
       const row = worksheet.getRow(rowNumber);
       if (!rowHasGameData(row)) {
         break;
@@ -238,26 +249,41 @@ export async function validateBowlPicksExcel(
 
     const confidenceValues: number[] = [];
     gameRows.forEach((row, index) => {
-      const requiredGameNumber = index + 1;
-      const actualGameNumber = row.getCell(1).value;
-      if (actualGameNumber !== requiredGameNumber) {
-        errors.push(
-          `Game row ${row.number} number should be ${requiredGameNumber} but was ${observedValue(actualGameNumber)}`
-        );
+      const expectedGame = expectedGames[index];
+      if (!expectedGame) {
+        errors.push(`Missing expected slate game ${index + 1}`);
+      } else {
+        [expectedGame.Favorite, expectedGame.Line, expectedGame.VsAt, expectedGame.Underdog].forEach((value, column) => {
+          const cell = row.getCell(column + 3);
+          if (cell.value !== value) {
+            errors.push(`Slate ${cell.address} should be "${value}" but was "${observedValue(cell.value)}"`);
+          }
+        });
       }
 
-      const confidence = row.getCell(3).value;
+      // The exporter sets General explicitly. ExcelJS does not render number
+      // formats in cell.text, so raw-value checks alone miss visible rounding.
+      // Enforce the export contract rather than trying to parse Excel's custom
+      // format language (which can also hide values or change their units).
+      const spreadCell = row.getCell(4);
+      const spreadFormat = spreadCell.numFmt ?? 'General';
+      if (spreadFormat !== 'General') {
+        errors.push(`Slate ${spreadCell.address} number format should be "General" but was "${spreadFormat}"`);
+      }
+
+      const confidence = row.getCell(8).value;
       if (typeof confidence === 'number') {
         confidenceValues.push(confidence);
         confidenceSum += confidence;
       }
 
-      const expectedPick = expectedPicks[index];
+      const expectedPick = expectedPicks.find(pick => pick.gameNumber === index + 1);
       if (!expectedPick) {
+        errors.push(`Missing expected pick for game ${index + 1}`);
         return;
       }
 
-      const spreadPick = row.getCell(2).value;
+      const spreadPick = row.getCell(7).value;
       if (typeof spreadPick !== 'string' || spreadPick.trim() === '') {
         errors.push(`Game ${expectedPick.gameNumber} spread pick is blank`);
       } else if (spreadPick !== expectedPick.spreadPick) {
@@ -272,7 +298,7 @@ export async function validateBowlPicksExcel(
         );
       }
 
-      const outrightWinner = row.getCell(4).value;
+      const outrightWinner = row.getCell(9).value;
       if (typeof outrightWinner !== 'string' || outrightWinner.trim() === '') {
         errors.push(`Game ${expectedPick.gameNumber} outright winner is blank`);
       } else if (outrightWinner !== expectedPick.outrightWinner) {
@@ -295,25 +321,31 @@ export async function validateBowlPicksExcel(
       errors.push(`Confidence sum should be ${expectedConfidenceSum} but was ${confidenceSum}`);
     }
 
-    const blankRowNumber = 4 + expectedGameCount;
-    if (rowHasAnyValue(worksheet.getRow(blankRowNumber))) {
-      errors.push(`Row ${blankRowNumber} should be empty after the game rows`);
-    }
-
-    const totalRowNumber = blankRowNumber + 1;
-    const totalLabel = worksheet.getRow(totalRowNumber).getCell(2).value;
-    if (totalLabel !== 'Total Confidence:') {
-      errors.push(
-        `B${totalRowNumber} should be "Total Confidence:" but was "${observedValue(totalLabel)}"`
-      );
-    }
-
-    const totalFormulaCell = worksheet.getRow(totalRowNumber).getCell(3);
-    const expectedFormula = `SUM(C4:C${3 + expectedGameCount})`;
+    const totalRowNumber = 6 + expectedGameCount;
+    const totalFormulaCell = worksheet.getRow(totalRowNumber).getCell(8);
+    const expectedFormula = `SUM(H6:H${5 + expectedGameCount})`;
     if (totalFormulaCell.formula !== expectedFormula) {
-      errors.push(
-        `C${totalRowNumber} formula should be "${expectedFormula}" but was "${observedValue(totalFormulaCell.formula)}"`
-      );
+      errors.push(`H${totalRowNumber} formula should be "${expectedFormula}" but was "${observedValue(totalFormulaCell.formula)}"`);
+    }
+    if (totalFormulaCell.result !== expectedConfidenceSum) {
+      errors.push(`H${totalRowNumber} cached total should be ${expectedConfidenceSum} but was ${observedValue(totalFormulaCell.result)}`);
+    }
+    if (worksheet.getCell(`C${totalRowNumber + 1}`).value !== '*  Add name here') {
+      errors.push('Missing name instruction below the confidence total');
+    }
+    for (const [rowNumber, allowedAddress] of [
+      [totalRowNumber, `H${totalRowNumber}`],
+      [totalRowNumber + 1, `C${totalRowNumber + 1}`]
+    ] as const) {
+      worksheet.getRow(rowNumber).eachCell({ includeEmpty: false }, cell => {
+        // Merged instruction cells alias C; they are not additional data.
+        if (cell.master.address !== allowedAddress && !isBlankCellValue(cell.value)) {
+          errors.push(`Unexpected data in footer at ${cell.address}`);
+        }
+      });
+    }
+    for (let row = totalRowNumber + 2; row <= worksheet.rowCount; row++) {
+      if (rowHasAnyValue(worksheet.getRow(row))) errors.push(`Unexpected data after footer at row ${row}`);
     }
 
     return {
