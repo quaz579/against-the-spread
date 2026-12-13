@@ -14,12 +14,13 @@ python tools/sanitize-bowl-layout.py
 The exporter reads game rows from the requested season's stored
 `bowl-lines/bowls-{year}.xlsx`, not from this layout or the JSON cache. The real
 lines format is D:G (favorite, line, vs/at, underdog), with date headings and blank
-rows between games. Legacy compact lines workbooks without a venue column retain
-neutral `vs` semantics. Incomplete game rows are rejected rather than skipped.
-Section dates with explicit years are read when present. Missing, unparseable, or
-yearless dates use `DateTime.MinValue` as an unknown sentinel, retaining the
-non-nullable JSON shape but changing the legacy UTC-now fallback. The bowl picks
-page labels this sentinel "Date unknown"; other API consumers must do the same.
+rows between games. Export requires an explicit `vs/at` header and a source
+`vs` or `at` value for every accepted game, including on compact worksheets.
+Missing venue headers fail closed; no venue is inferred.
+Row selection and displayed spread parsing match the baseline upload parser,
+which skips incomplete rows. The export compares game numbers, teams, and spreads
+against stored season JSON and fails closed on a mismatch. Date parsing and UI
+rendering remain unchanged; export does not use dates.
 
 Output keeps the reference's C3 name field, row 5 headers, C:F game information,
 G:I selections, and footer. It inserts/deletes game rows to fit the actual slate

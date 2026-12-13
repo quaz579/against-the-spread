@@ -177,6 +177,9 @@ public class BowlExcelService : IBowlExcelService
             throw new FormatException("Could not find required columns in Bowl Lines file.");
         }
 
+        if (venueCol == 0)
+            throw new FormatException("Missing vs/at column in Bowl Lines file.");
+
         // Parse games
         int gameNumber = 0;
         var endRow = worksheet.Dimension?.End.Row ?? headerRow;
@@ -197,12 +200,8 @@ public class BowlExcelService : IBowlExcelService
                 continue;
 
             gameNumber++;
-            // Only an accepted baseline row supplies venue. Compact legacy sheets
-            // have no venue slot and retain the established neutral-site default.
-            // A gap between line and underdog could hide venue, so fail closed.
-            if (venueCol == 0 && underdogCol != lineCol + 1)
-                throw new FormatException("Missing vs/at column in Bowl Lines file.");
-            var venue = venueCol > 0 ? worksheet.Cells[row, venueCol].Text.Trim() : "vs";
+            // Only an accepted baseline row supplies venue.
+            var venue = worksheet.Cells[row, venueCol].Text.Trim();
             if (venue != "vs" && venue != "at")
                 throw new FormatException($"Invalid vs/at value at row {row}.");
 

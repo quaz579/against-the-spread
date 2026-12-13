@@ -68,7 +68,6 @@ public class BowlPicksExportIntegrationTests
 
     [Theory]
     [InlineData("Bowl-Lines-2.xlsx", 35)]
-    [InlineData("Bowl Lines Test.xlsx", 5)]
     public async Task StoredSeasonWorkbook_ExportsRealGamesInReferenceLayout(string fixture, int count)
     {
         var workbook = Fixture(fixture);
@@ -113,8 +112,6 @@ public class BowlPicksExportIntegrationTests
             sheet.Cells[row, 7].Text.Should().Be(pick.SpreadPick);
             sheet.Cells[row, 8].GetValue<int>().Should().Be(pick.ConfidencePoints);
             sheet.Cells[row, 9].Text.Should().Be(pick.OutrightWinner);
-            if (fixture == "Bowl Lines Test.xlsx")
-                sheet.Cells[row, 5].Text.Should().Be("vs"); // compact legacy schema
             sheet.Row(row).Height.Should().Be(reference.Row(6).Height);
             sheet.Cells[row, 7].Style.Fill.BackgroundColor.Rgb.Should().Be(reference.Cells[6, 7].Style.Fill.BackgroundColor.Rgb);
             if (fixture == "Bowl-Lines-2.xlsx")
@@ -137,6 +134,70 @@ public class BowlPicksExportIntegrationTests
         sheet.Cells[count + 7, 3].Text.Should().Be("*  Add name here");
         sheet.Cells[count + 8, 3, count + 15, 9].Any(c => c.Value != null).Should().BeFalse();
         sheet.Cells[6, 3].Text.Should().NotBe("Tulsa");
+    }
+
+    [Fact]
+    public async Task CompactFixtureWithoutVenue_ParsesBaselineButExportFailsClosed()
+    {
+        // Use the original fixture unchanged: it contains no source venue marker.
+        var workbook = Fixture("Bowl Lines Test.xlsx");
+        var original = workbook.ToArray();
+        var lines = await ReadLines(workbook);
+        lines.TotalGames.Should().Be(5);
+        var picks = await Picks(workbook);
+        using var source = new MemoryStream(workbook);
+        var error = await Assert.ThrowsAsync<FormatException>(() =>
+            excel.GenerateBowlPicksExcelAsync(picks, source, lines));
+        error.Message.Should().Be("Missing vs/at column in Bowl Lines file.");
+        storage.GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>()).Returns(workbook);
+
+        var response = await Submit(picks);
+
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        response.Headers.Contains("Content-Disposition").Should().BeFalse();
+        workbook.Should().Equal(original);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Venue")]
+    [InlineData("vs/at")]
+    public async Task CompactWorksheet_RequiresExplicitVenueHeaderAndPreservesSourceValues(string? venueHeader)
+    {
+        using var package = new ExcelPackage();
+        var sheet = package.Workbook.Worksheets.Add("Lines");
+        sheet.Cells[1, 1].Value = "Favorite";
+        sheet.Cells[1, 2].Value = "Line";
+        sheet.Cells[1, 3].Value = "Underdog"; // no gap after line
+        sheet.Cells[1, 4].Value = venueHeader;
+        for (var row = 2; row <= 3; row++)
+        {
+            sheet.Cells[row, 1].Value = $"Favorite {row}";
+            sheet.Cells[row, 2].Value = -3.5;
+            sheet.Cells[row, 3].Value = $"Underdog {row}";
+            sheet.Cells[row, 4].Value = row == 2 ? "at" : "vs";
+        }
+        var workbook = package.GetAsByteArray();
+        var lines = await ReadLines(workbook);
+        lines.Games.Select(g => g.GameNumber).Should().Equal(1, 2);
+        lines.Games.Select(g => g.Favorite).Should().Equal("Favorite 2", "Favorite 3");
+        lines.Games.Select(g => g.Underdog).Should().Equal("Underdog 2", "Underdog 3");
+        lines.Games.Select(g => g.Line).Should().Equal(-3.5m, -3.5m);
+        var picks = await Picks(workbook);
+        using var source = new MemoryStream(workbook);
+        if (venueHeader != "vs/at")
+        {
+            var error = await Assert.ThrowsAsync<FormatException>(() =>
+                excel.GenerateBowlPicksExcelAsync(picks, source, lines));
+            error.Message.Should().Be("Missing vs/at column in Bowl Lines file.");
+            return;
+        }
+
+        using var output = new ExcelPackage(new MemoryStream(
+            await excel.GenerateBowlPicksExcelAsync(picks, source, lines)));
+        output.Workbook.Worksheets[0].Cells[6, 5].Text.Should().Be("at");
+        output.Workbook.Worksheets[0].Cells[7, 5].Text.Should().Be("vs");
     }
 
     [Fact]
