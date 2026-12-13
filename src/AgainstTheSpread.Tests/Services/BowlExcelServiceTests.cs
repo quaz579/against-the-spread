@@ -238,6 +238,32 @@ public class BowlExcelServiceTests
         result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
     }
 
+    [Theory]
+    [InlineData("December 2025")]
+    [InlineData("Dec 2026")]
+    public async Task ParseBowlLinesAsync_MonthAndYearWithoutDay_RemainsUnknown(string value)
+    {
+        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        using var package = new ExcelPackage(source);
+        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
+        package.Workbook.Worksheets[0].Cells[2, 5].Value = value;
+        using var stream = new MemoryStream(package.GetAsByteArray());
+        (await _service.ParseBowlLinesAsync(stream, 2026)).Games[0].GameDate.Should().Be(DateTime.MinValue);
+    }
+
+    [Fact]
+    public async Task ParseBowlLinesAsync_InactiveDateFormat_DoesNotTurnNumberIntoDate()
+    {
+        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        using var package = new ExcelPackage(source);
+        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
+        var cell = package.Workbook.Worksheets[0].Cells[2, 5];
+        cell.Value = 46022d;
+        cell.Style.Numberformat.Format = "0;0;mmm d";
+        using var stream = new MemoryStream(package.GetAsByteArray());
+        (await _service.ParseBowlLinesAsync(stream, 2026)).Games[0].GameDate.Should().Be(DateTime.MinValue);
+    }
+
     [Fact]
     public async Task ParseBowlLinesAsync_YearlessHeading_DoesNotInventYear()
     {

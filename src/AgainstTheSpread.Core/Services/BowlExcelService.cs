@@ -116,7 +116,7 @@ public class BowlExcelService : IBowlExcelService
         {
             var format = System.Text.RegularExpressions.Regex.Replace(cell.Style.Numberformat.Format,
                 "\"[^\"]*\"|\\\\.|\\[[^\\]]*\\]", "").ToLowerInvariant();
-            if (format.Contains('d') && format.Contains('m') &&
+            if (!format.Contains(';') && format.Contains('d') && format.Contains('m') &&
                 serial >= (cell.Worksheet.Workbook.Date1904 ? 0 : 61))
             {
                 try
@@ -129,12 +129,11 @@ public class BowlExcelService : IBowlExcelService
             return false;
         }
         var text = cell.Text.Trim();
-        // Exact formats require all three components, avoiding current-year defaults.
-        string[] shortYearFormats = { "M/d/yy", "M-d-yy", "MMM d, yy", "MMMM d, yy", "MMM d yy", "MMMM d yy", "d MMM yy", "d MMMM yy" };
-        if (DateTime.TryParseExact(text, shortYearFormats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out date))
-            return true;
-        var hasYear = System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\d)\d{4}(?!\d)");
-        return hasYear && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+        // Require separate day, month and year tokens before parsing, so neither
+        // missing components nor adjacent digits can be filled in implicitly.
+        var explicitDate = System.Text.RegularExpressions.Regex.IsMatch(text,
+            @"^(?:[A-Za-z]+,\s*)?(?:\d{1,4}[-/]\d{1,2}[-/]\d{1,4}|[A-Za-z]+\s+\d{1,2},?\s+\d{2,4}|\d{1,2}\s+[A-Za-z]+,?\s+\d{2,4})$");
+        return explicitDate && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     }
 
     private static bool TryReadSpread(object? value, out decimal points)
