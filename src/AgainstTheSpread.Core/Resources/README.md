@@ -16,10 +16,10 @@ The exporter reads game rows from the requested season's stored
 lines format is D:G (favorite, line, vs/at, underdog), with date headings and blank
 rows between games. Legacy compact lines workbooks without a venue column retain
 neutral `vs` semantics. Incomplete game rows are rejected rather than skipped.
-Section dates are read when present. For missing or unparseable dates the existing
-non-nullable API contract uses the legacy UTC-now fallback; it is not a known game
-date and consumers cannot distinguish it from a real timestamp. Correctly exposing
-unknown dates requires a separate API/model and UI contract change.
+Section dates with explicit years are read when present. Missing, unparseable, or
+yearless dates use `DateTime.MinValue` as an unknown sentinel, retaining the
+non-nullable JSON shape but changing the legacy UTC-now fallback. The bowl picks
+page labels this sentinel "Date unknown"; other API consumers must do the same.
 
 Output keeps the reference's C3 name field, row 5 headers, C:F game information,
 G:I selections, and footer. It inserts/deletes game rows to fit the actual slate

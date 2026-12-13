@@ -81,7 +81,7 @@ public class BowlExcelService : IBowlExcelService
                 {
                     var heading = sheet.Cells[r, c].Text.Trim();
                     if (heading.Length == 0) continue;
-                    sectionDate = DateTime.TryParse(heading, CultureInfo.InvariantCulture, DateTimeStyles.None, out var headingDate) ? headingDate : null;
+                    sectionDate = TryReadDate(sheet.Cells[r, c], out var headingDate) ? headingDate : null;
                     break;
                 }
                 continue;
@@ -91,9 +91,10 @@ public class BowlExcelService : IBowlExcelService
                 (location != "vs" && location != "at"))
                 throw new FormatException($"Incomplete or invalid bowl game at row {r}.");
             var number = games.Count + 1;
-            // Preserve the legacy non-nullable model's UTC-now fallback for unknown dates.
-            var gameDate = sectionDate ?? DateTime.UtcNow;
-            if (date > 0 && DateTime.TryParse(sheet.Cells[r, date].Text, out var parsed)) gameDate = parsed;
+            // MinValue is the explicit unknown sentinel in the non-nullable model.
+            var gameDate = sectionDate ?? DateTime.MinValue;
+            if (date > 0 && !string.IsNullOrWhiteSpace(sheet.Cells[r, date].Text))
+                gameDate = TryReadDate(sheet.Cells[r, date], out var parsed) ? parsed : DateTime.MinValue;
             games.Add((new BowlGame
             {
                 GameNumber = number,
@@ -103,6 +104,16 @@ public class BowlExcelService : IBowlExcelService
         }
         if (games.Count == 0) throw new FormatException("No bowl games found in Excel file.");
         return games;
+    }
+
+    private static bool TryReadDate(ExcelRange cell, out DateTime date)
+    {
+        if (cell.Value is DateTime typed) { date = typed; return true; }
+        var text = cell.Text.Trim();
+        // Never let DateTime.TryParse silently substitute the current year.
+        date = default;
+        return System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\d)\d{4}(?!\d)") &&
+               DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     }
 
     private static bool TryReadSpread(object? value, out decimal points)

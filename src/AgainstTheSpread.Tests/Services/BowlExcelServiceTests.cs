@@ -189,12 +189,22 @@ public class BowlExcelServiceTests
     }
 
     [Fact]
-    public async Task ParseBowlLinesAsync_UnknownDate_RetainsLegacyUtcNowFallback()
+    public async Task ParseBowlLinesAsync_UnknownDate_UsesExplicitUnknownSentinel()
     {
         using var stream = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
-        var before = DateTime.UtcNow;
         var result = await _service.ParseBowlLinesAsync(stream, 2025);
-        result.Games[0].GameDate.Should().BeOnOrAfter(before).And.BeOnOrBefore(DateTime.UtcNow);
+        result.Games[0].GameDate.Should().Be(DateTime.MinValue);
+    }
+
+    [Fact]
+    public async Task ParseBowlLinesAsync_YearlessHeading_DoesNotInventYear()
+    {
+        using var source = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
+        using var package = new ExcelPackage(source);
+        package.Workbook.Worksheets[0].Cells[7, 3].Value = "December 13";
+        using var stream = new MemoryStream(package.GetAsByteArray());
+        var result = await _service.ParseBowlLinesAsync(stream, 2025);
+        result.Games[0].GameDate.Should().Be(DateTime.MinValue);
     }
 
     [Fact]
