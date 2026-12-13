@@ -112,8 +112,9 @@ public class BowlExcelService : IBowlExcelService
         var text = cell.Text.Trim();
         // Never let DateTime.TryParse silently substitute the current year.
         date = default;
-        return System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\d)\d{4}(?!\d)") &&
-               DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+        var hasYear = System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\d)\d{4}(?!\d)") ||
+                      System.Text.RegularExpressions.Regex.IsMatch(text, @"^\s*\d{1,2}/\d{1,2}/\d{2}\s*$");
+        return hasYear && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     }
 
     private static bool TryReadSpread(object? value, out decimal points)

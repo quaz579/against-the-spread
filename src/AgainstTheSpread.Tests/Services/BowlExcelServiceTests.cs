@@ -197,6 +197,18 @@ public class BowlExcelServiceTests
     }
 
     [Fact]
+    public async Task ParseBowlLinesAsync_ExplicitTwoDigitYear_IsPreserved()
+    {
+        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        using var package = new ExcelPackage(source);
+        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
+        package.Workbook.Worksheets[0].Cells[2, 5].Value = "12/31/25";
+        using var stream = new MemoryStream(package.GetAsByteArray());
+        var result = await _service.ParseBowlLinesAsync(stream, 2025);
+        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
+    }
+
+    [Fact]
     public async Task ParseBowlLinesAsync_YearlessHeading_DoesNotInventYear()
     {
         using var source = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
