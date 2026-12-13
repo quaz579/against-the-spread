@@ -261,13 +261,15 @@ export async function validateBowlPicksExcel(
         });
       }
 
-      // The exporter sets General explicitly. ExcelJS does not render number
-      // formats in cell.text, so raw-value checks alone miss visible rounding.
-      // Enforce the export contract rather than trying to parse Excel's custom
-      // format language (which can also hide values or change their units).
+      // Only accept the known template formats when they cannot round the value.
+      // ExcelJS does not render number formats in cell.text.
       const spreadCell = row.getCell(4);
       const spreadFormat = spreadCell.numFmt ?? 'General';
-      if (spreadFormat !== 'General') {
+      const spreadValue = spreadCell.value;
+      const exactTemplateFormat = typeof spreadValue === 'number' &&
+        ((spreadFormat === '0' && Number.isInteger(spreadValue)) ||
+         (spreadFormat === '0.0' && Math.abs(spreadValue * 10 - Math.round(spreadValue * 10)) < 1e-9));
+      if (spreadFormat !== 'General' && !exactTemplateFormat) {
         errors.push(`Slate ${spreadCell.address} number format should be "General" but was "${spreadFormat}"`);
       }
 
