@@ -129,7 +129,7 @@
                 <div class="bowl-game-card card" @key="game.GameNumber">
                     <div class="bowl-game-header card-header">
                             <span><strong>Game @game.GameNumber:</strong> @game.BowlName</span>
-                            <small class="text-muted">@(game.GameDate == DateTime.MinValue ? "Date unknown" : game.GameDate.ToString("ddd M/d"))</small>
+                            <small class="text-muted">@game.GameDate.ToString("ddd M/d")</small>
                         </div>
                         <div class="bowl-game-body card-body">
                             <div class="bowl-game-layout">

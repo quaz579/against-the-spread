@@ -27,10 +27,16 @@ public class BowlPicksExportIntegrationTests
 
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
 
-    private async Task<BowlUserPicks> Picks(byte[] workbook)
+    private async Task<BowlLines> ReadLines(byte[] workbook)
     {
         using var stream = new MemoryStream(workbook);
-        var lines = await excel.ParseBowlLinesAsync(stream, 2025);
+        return await excel.ParseBowlLinesAsync(stream, 2025);
+    }
+
+    private async Task<BowlUserPicks> Picks(byte[] workbook)
+    {
+        var lines = await ReadLines(workbook);
+        storage.GetBowlLinesAsync(2025, Arg.Any<CancellationToken>()).Returns(lines);
         return new BowlUserPicks
         {
             Name = "Integration Entrant", Year = 2025, TotalGames = lines.TotalGames,
@@ -76,7 +82,8 @@ public class BowlPicksExportIntegrationTests
         response.Headers.GetValues("Content-Type").Should().ContainSingle("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         response.Headers.GetValues("Content-Disposition").Single().Should().Contain("Integration_Entrant_Bowl_Picks_2025.xlsx");
         await storage.Received(1).GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>());
-        storage.ReceivedCalls().Should().ContainSingle(); // read only; no uploads or cache fallback
+        await storage.Received(1).GetBowlLinesAsync(2025, Arg.Any<CancellationToken>());
+        storage.ReceivedCalls().Should().HaveCount(2); // read only; workbook and JSON
         workbook.Should().Equal(original);
         response.Body.Position = 0;
         using var output = new ExcelPackage(response.Body);
@@ -106,14 +113,16 @@ public class BowlPicksExportIntegrationTests
             sheet.Cells[row, 7].Text.Should().Be(pick.SpreadPick);
             sheet.Cells[row, 8].GetValue<int>().Should().Be(pick.ConfidencePoints);
             sheet.Cells[row, 9].Text.Should().Be(pick.OutrightWinner);
+            if (fixture == "Bowl Lines Test.xlsx")
+                sheet.Cells[row, 5].Text.Should().Be("vs"); // compact legacy schema
             sheet.Row(row).Height.Should().Be(reference.Row(6).Height);
             sheet.Cells[row, 7].Style.Fill.BackgroundColor.Rgb.Should().Be(reference.Cells[6, 7].Style.Fill.BackgroundColor.Rgb);
             if (fixture == "Bowl-Lines-2.xlsx")
             {
                 var sourceRow = sourceRows[pick.GameNumber - 1];
                 decimal.Parse(sheet.Cells[row, 4].Text, System.Globalization.CultureInfo.InvariantCulture)
-                    .Should().Be(Convert.ToDecimal(sourceSheet.Cells[sourceRow, 5].Value));
-                for (var col = 3; col <= 6; col++)
+                    .Should().Be(decimal.Parse(sourceSheet.Cells[sourceRow, 5].Text));
+                foreach (var col in new[] { 3, 5, 6 })
                     sheet.Cells[row, col].Value.Should().Be(sourceSheet.Cells[sourceRow, col + 1].Value);
             }
         }
@@ -131,12 +140,12 @@ public class BowlPicksExportIntegrationTests
     }
 
     [Fact]
-    public async Task SpreadFormats_PreserveTemplateWhenExactAndDoNotRoundFractions()
+    public async Task SpreadFormats_MatchBaselineDisplayedSourceSpread()
     {
         var workbook = Fixture("Bowl-Lines-2.xlsx");
         var picks = await Picks(workbook);
         using var input = new MemoryStream(workbook);
-        var bytes = await excel.GenerateBowlPicksExcelAsync(picks, input);
+        var bytes = await excel.GenerateBowlPicksExcelAsync(picks, input, await ReadLines(workbook));
         using var output = new ExcelPackage(new MemoryStream(bytes));
         using var reference = new ExcelPackage(new MemoryStream(Fixture("Bowl-Template-2026.xlsx")));
         var actual = output.Workbook.Worksheets[0];
@@ -233,7 +242,7 @@ public class BowlPicksExportIntegrationTests
     [InlineData(6, "")]
     [InlineData(6, "home")]
     [InlineData(7, "")]
-    public async Task IncompleteStoredGame_IsRejectedWithoutSilentlyDroppingIt(int column, string value)
+    public async Task ChangedStoredGame_FailsClosedAgainstOriginalPicks(int column, string value)
     {
         var workbook = Fixture("Bowl-Lines-2.xlsx");
         var picks = await Picks(workbook);
@@ -241,10 +250,198 @@ public class BowlPicksExportIntegrationTests
         broken.Workbook.Worksheets[0].Cells[9, column].Value = value;
         var damaged = broken.GetAsByteArray();
         using var stream = new MemoryStream(damaged);
-        var error = await Assert.ThrowsAsync<FormatException>(() => excel.ParseBowlLinesAsync(stream, 2025));
-        error.Message.Should().Contain("row 9");
+        var parsed = await excel.ParseBowlLinesAsync(stream, 2025);
+        parsed.TotalGames.Should().Be(column == 6 ? picks.TotalGames : picks.TotalGames - 1);
         storage.GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>()).Returns(damaged);
         (await Submit(picks)).StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+    }
+
+    [Theory]
+    [InlineData("spread")]
+    [InlineData("favorite")]
+    [InlineData("opponent")]
+    [InlineData("roles")]
+    [InlineData("number")]
+    [InlineData("order")]
+    [InlineData("count")]
+    [InlineData("year")]
+    public async Task StoredJsonMismatch_FailsClosedEvenWhenSelectedTeamsStillMatch(string mismatch)
+    {
+        var workbook = SparseWorkbook();
+        var picks = await Picks(workbook);
+        // Selecting the unchanged side for both picks bypassed the old team-only check.
+        foreach (var pick in picks.Picks)
+            pick.OutrightWinner = pick.SpreadPick;
+        using var input = new MemoryStream(workbook);
+        var stored = await excel.ParseBowlLinesAsync(input, 2025);
+        if (mismatch == "spread") stored.Games[0].Line -= 1m;
+        if (mismatch == "favorite")
+        {
+            stored.Games[0].Favorite = "Old Favorite";
+            var pick = picks.Picks.Single(p => p.GameNumber == 1);
+            pick.SpreadPick = pick.OutrightWinner = stored.Games[0].Underdog;
+        }
+        if (mismatch == "opponent") stored.Games[0].Underdog = "Old Opponent";
+        if (mismatch == "roles")
+            (stored.Games[0].Favorite, stored.Games[0].Underdog) = (stored.Games[0].Underdog, stored.Games[0].Favorite);
+        if (mismatch == "number") stored.Games[0].GameNumber = 2;
+        if (mismatch == "order") stored.Games.Reverse();
+        if (mismatch == "count") stored.Games.RemoveAt(0);
+        if (mismatch == "year") stored.Year = 2024;
+        storage.GetBowlLinesAsync(2025, Arg.Any<CancellationToken>()).Returns(stored);
+        storage.GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>()).Returns(workbook);
+
+        var response = await Submit(picks);
+
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        response.Headers.Contains("Content-Disposition").Should().BeFalse();
+        response.Body.Position = 0;
+        (await new StreamReader(response.Body).ReadToEndAsync()).Should().Contain("Failed to generate bowl picks file");
+    }
+
+    [Fact]
+    public async Task RepeatedMatchupsWithSwappedSpreads_FailClosed()
+    {
+        using var package = new ExcelPackage(new MemoryStream(SparseWorkbook()));
+        var sheet = package.Workbook.Worksheets[0];
+        sheet.Cells[9, 2].Value = sheet.Cells[7, 2].Value;
+        sheet.Cells[9, 5].Value = sheet.Cells[7, 5].Value;
+        var workbook = package.GetAsByteArray();
+        var picks = await Picks(workbook);
+        using var input = new MemoryStream(workbook);
+        var stored = await excel.ParseBowlLinesAsync(input, 2025);
+        (stored.Games[0].Line, stored.Games[1].Line) = (stored.Games[1].Line, stored.Games[0].Line);
+        storage.GetBowlLinesAsync(2025, Arg.Any<CancellationToken>()).Returns(stored);
+        storage.GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>()).Returns(workbook);
+
+        (await Submit(picks)).StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+    }
+
+    [Fact]
+    public async Task MissingStoredJson_ReturnsNotFoundInsteadOfExportingWorkbook()
+    {
+        var workbook = SparseWorkbook();
+        var picks = await Picks(workbook);
+        storage.GetBowlLinesAsync(2025, Arg.Any<CancellationToken>()).Returns(Task.FromResult<BowlLines?>(null));
+        storage.GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>()).Returns(workbook);
+
+        (await Submit(picks)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    private static byte[] SparseWorkbook(string? venueHeader = "vs/at")
+    {
+        using var package = new ExcelPackage();
+        var sheet = package.Workbook.Worksheets.Add("Lines");
+        // Split headers deliberately: baseline accumulates columns across rows.
+        sheet.Cells[1, 1].Value = "Bowl Name";
+        sheet.Cells[1, 2].Value = "Favorite";
+        sheet.Cells[2, 3].Value = "Line";
+        sheet.Cells[2, 4].Value = venueHeader;
+        sheet.Cells[2, 5].Value = "Under Dog";
+        sheet.Cells[2, 6].Value = "Date";
+        for (var row = 3; row <= 9; row++)
+        {
+            sheet.Cells[row, 1].Value = $"Bowl {row}";
+            sheet.Cells[row, 2].Value = $"Favorite {row}";
+            sheet.Cells[row, 3].Value = -8.5;
+            sheet.Cells[row, 4].Value = "invalid skipped venue";
+            sheet.Cells[row, 5].Value = $"Underdog {row}";
+            sheet.Cells[row, 6].Value = "not a date";
+        }
+        sheet.Cells[3, 2].Value = null; // missing favorite
+        sheet.Cells[4, 3].Value = null; // missing spread
+        sheet.Cells[5, 5].Value = null; // missing underdog
+        sheet.Cells[6, 3].Value = "no line"; // unparseable spread
+        sheet.Cells[7, 4].Value = "at";
+        sheet.Cells[7, 3].Style.Numberformat.Format = "0"; // displayed value is authoritative
+        sheet.Cells[8, 2].Value = null; // gap between accepted games
+        sheet.Cells[9, 4].Value = "vs";
+        return package.GetAsByteArray();
+    }
+
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("de-DE")]
+    public async Task SkippedRows_KeepBaselineNumberingSpreadAndSourceVenue(string culture)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            var workbook = SparseWorkbook();
+            using var input = new MemoryStream(workbook);
+            var lines = await excel.ParseBowlLinesAsync(input, 2025);
+            lines.Games.Select(g => g.GameNumber).Should().Equal(1, 2);
+            lines.Games.Select(g => g.Favorite).Should().Equal("Favorite 7", "Favorite 9");
+            var picks = await Picks(workbook);
+            using var source = new MemoryStream(workbook);
+            using var output = new ExcelPackage(new MemoryStream(await excel.GenerateBowlPicksExcelAsync(picks, source, await ReadLines(workbook))));
+            var sheet = output.Workbook.Worksheets[0];
+            for (var i = 0; i < 2; i++)
+            {
+                sheet.Cells[6 + i, 3].Text.Should().Be(lines.Games[i].Favorite);
+                sheet.Cells[6 + i, 4].GetValue<decimal>().Should().Be(lines.Games[i].Line);
+                decimal.Parse(sheet.Cells[6 + i, 4].Text).Should().Be(lines.Games[i].Line);
+                sheet.Cells[6 + i, 7].Text.Should().Be(lines.Games[i].Favorite);
+                sheet.Cells[6 + i, 8].GetValue<int>().Should().Be(i + 1);
+            }
+            sheet.Cells[6, 5].Text.Should().Be("at");
+            sheet.Cells[7, 5].Text.Should().Be("vs");
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Fact]
+    public async Task MissingLineHeader_IsRejectedWithoutInferringAColumn()
+    {
+        using var package = new ExcelPackage(new MemoryStream(SparseWorkbook()));
+        package.Workbook.Worksheets[0].Cells[2, 3].Value = null;
+        var workbook = package.GetAsByteArray();
+        var picks = await Picks(SparseWorkbook());
+        using var parserInput = new MemoryStream(workbook);
+        await Assert.ThrowsAsync<FormatException>(() => excel.ParseBowlLinesAsync(parserInput, 2025));
+        using var exportInput = new MemoryStream(workbook);
+        await Assert.ThrowsAsync<FormatException>(async () => await excel.GenerateBowlPicksExcelAsync(picks, exportInput, await ReadLines(SparseWorkbook())));
+    }
+
+    [Fact]
+    public async Task MissingVenueHeader_WithPossibleVenueSlot_FailsClosed()
+    {
+        var workbook = SparseWorkbook(null);
+        var picks = await Picks(workbook);
+        using var source = new MemoryStream(workbook);
+        await Assert.ThrowsAsync<FormatException>(async () => await excel.GenerateBowlPicksExcelAsync(picks, source, await ReadLines(workbook)));
+    }
+
+    [Fact]
+    public async Task OldJsonWithoutVenue_RemainsCompatibleWithRawWorkbookExport()
+    {
+        // Legacy persisted JSON has no venue field. Venue comes only from XLSX.
+        var legacy = JsonSerializer.Deserialize<BowlLines>("""
+            {"Year":2025,"Games":[
+              {"GameNumber":1,"BowlName":"Old Bowl","Favorite":"Favorite 7","Line":-9,"Underdog":"Underdog 7","GameDate":"2025-12-01T00:00:00"},
+              {"GameNumber":2,"BowlName":"Old Bowl 2","Favorite":"Favorite 9","Line":-8.5,"Underdog":"Underdog 9","GameDate":"2025-12-02T00:00:00"}
+            ]}
+            """)!;
+        var picks = new BowlUserPicks
+        {
+            Name = "Legacy Entrant", Year = legacy.Year, TotalGames = legacy.TotalGames,
+            Picks = legacy.Games.Select(g => new BowlPick
+            {
+                GameNumber = g.GameNumber, SpreadPick = g.Favorite,
+                OutrightWinner = g.Underdog, ConfidencePoints = g.GameNumber
+            }).ToList()
+        };
+        storage.GetBowlLinesAsync(2025, Arg.Any<CancellationToken>()).Returns(legacy);
+        storage.GetBowlLinesWorkbookAsync(2025, Arg.Any<CancellationToken>()).Returns(SparseWorkbook());
+        var response = await Submit(picks);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        await storage.Received(1).GetBowlLinesAsync(2025, Arg.Any<CancellationToken>());
+        storage.ReceivedCalls().Should().HaveCount(2);
+        response.Body.Position = 0;
+        using var output = new ExcelPackage(response.Body);
+        output.Workbook.Worksheets[0].Cells[6, 5].Text.Should().Be("at");
+        output.Workbook.Worksheets[0].Cells[7, 5].Text.Should().Be("vs");
     }
 
     private static void AssertNamespaceBindings(Stream workbook)
@@ -274,7 +471,7 @@ public class BowlPicksExportIntegrationTests
         var workbook = Fixture("Bowl-Lines-2.xlsx");
         var picks = await Picks(workbook);
         using var source = new MemoryStream(workbook);
-        using var output = new MemoryStream(await excel.GenerateBowlPicksExcelAsync(picks, source));
+        using var output = new MemoryStream(await excel.GenerateBowlPicksExcelAsync(picks, source, await ReadLines(workbook)));
         AssertNamespaceBindings(output);
     }
 

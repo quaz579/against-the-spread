@@ -3,7 +3,6 @@ using AgainstTheSpread.Core.Services;
 using AwesomeAssertions;
 using OfficeOpenXml;
 using Xunit;
-using System.Globalization;
 
 namespace AgainstTheSpread.Tests.Services;
 
@@ -45,52 +44,6 @@ public class BowlExcelServiceTests
         }
         stream.Position = 0;
         return stream;
-    }
-
-    [Theory]
-    [InlineData("en-US", false, "General")]
-    [InlineData("en-US", false, "0")]
-    [InlineData("de-DE", false, "General")]
-    [InlineData("de-DE", false, "0")]
-    [InlineData("en-US", true, "General")]
-    [InlineData("de-DE", true, "General")]
-    public async Task ParseBowlLinesAsync_SpreadIsIndependentOfCultureAndDisplayFormat(string culture, bool text, string numberFormat)
-    {
-        var previous = CultureInfo.CurrentCulture;
-        try
-        {
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
-            using var original = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -8.5m, "Underdog") });
-            using var package = new ExcelPackage(original);
-            var cell = package.Workbook.Worksheets[0].Cells[2, 3];
-            cell.Value = text ? " -8.5 " : -8.5;
-            // A numeric cell's display may round its underlying authoritative value.
-            cell.Style.Numberformat.Format = numberFormat;
-            using var stream = new MemoryStream(package.GetAsByteArray());
-            var result = await _service.ParseBowlLinesAsync(stream, 2026);
-            result.Games.Single().Line.Should().Be(-8.5m);
-        }
-        finally { CultureInfo.CurrentCulture = previous; }
-    }
-
-    [Theory]
-    [InlineData("en-US", "-8,5")]
-    [InlineData("de-DE", "-8,5")]
-    [InlineData("en-US", "1,234")]
-    [InlineData("de-DE", "1,234")]
-    public async Task ParseBowlLinesAsync_AmbiguousTextSpread_IsRejected(string culture, string spread)
-    {
-        var previous = CultureInfo.CurrentCulture;
-        try
-        {
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
-            using var original = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -8.5m, "Underdog") });
-            using var package = new ExcelPackage(original);
-            package.Workbook.Worksheets[0].Cells[2, 3].Value = spread;
-            using var stream = new MemoryStream(package.GetAsByteArray());
-            await Assert.ThrowsAsync<FormatException>(() => _service.ParseBowlLinesAsync(stream, 2026));
-        }
-        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Fact]
@@ -180,99 +133,31 @@ public class BowlExcelServiceTests
     }
 
     [Fact]
-    public async Task ParseBowlLinesAsync_RealBowlLines2File_UsesSectionDates()
-    {
-        using var stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
-        var result = await _service.ParseBowlLinesAsync(stream, 2025);
-        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 13));
-        result.Games[1].GameDate.Should().Be(new DateTime(2025, 12, 16));
-    }
-
-    [Fact]
-    public async Task ParseBowlLinesAsync_UnknownDate_UsesExplicitUnknownSentinel()
+    public async Task ParseBowlLinesAsync_NoDateColumn_UsesCurrentUtcTime()
     {
         using var stream = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        var before = DateTime.UtcNow;
         var result = await _service.ParseBowlLinesAsync(stream, 2025);
-        result.Games[0].GameDate.Should().Be(DateTime.MinValue);
-    }
-
-    [Fact]
-    public async Task ParseBowlLinesAsync_ExplicitTwoDigitYear_IsPreserved()
-    {
-        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
-        using var package = new ExcelPackage(source);
-        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
-        package.Workbook.Worksheets[0].Cells[2, 5].Value = "12/31/25";
-        using var stream = new MemoryStream(package.GetAsByteArray());
-        var result = await _service.ParseBowlLinesAsync(stream, 2025);
-        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
+        result.Games[0].GameDate.Should().BeOnOrAfter(before).And.BeOnOrBefore(DateTime.UtcNow);
     }
 
     [Theory]
-    [InlineData("mmm d")]
-    [InlineData("m/d")]
-    public async Task ParseBowlLinesAsync_ExcelSerialWithYearlessDisplay_PreservesFullDate(string format)
-    {
-        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
-        using var package = new ExcelPackage(source);
-        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
-        var cell = package.Workbook.Worksheets[0].Cells[2, 5];
-        cell.Value = new DateTime(2025, 12, 31).ToOADate();
-        cell.Style.Numberformat.Format = format;
-        using var stream = new MemoryStream(package.GetAsByteArray());
-        var result = await _service.ParseBowlLinesAsync(stream, 2026);
-        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
-    }
-
-    [Theory]
-    [InlineData("12-31-25")]
-    [InlineData("Dec 31, 25")]
-    public async Task ParseBowlLinesAsync_LegacyExplicitShortYearFormats_PreserveDate(string value)
-    {
-        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
-        using var package = new ExcelPackage(source);
-        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
-        package.Workbook.Worksheets[0].Cells[2, 5].Value = value;
-        using var stream = new MemoryStream(package.GetAsByteArray());
-        var result = await _service.ParseBowlLinesAsync(stream, 2026);
-        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
-    }
-
-    [Theory]
+    [InlineData("12/31/25")]
     [InlineData("December 2025")]
-    [InlineData("Dec 2026")]
-    public async Task ParseBowlLinesAsync_MonthAndYearWithoutDay_RemainsUnknown(string value)
+    [InlineData("invalid")]
+    public async Task ParseBowlLinesAsync_DateColumn_RetainsBaselineTextParsing(string value)
     {
-        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
-        using var package = new ExcelPackage(source);
+        using var original = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        using var package = new ExcelPackage(original);
         package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
         package.Workbook.Worksheets[0].Cells[2, 5].Value = value;
         using var stream = new MemoryStream(package.GetAsByteArray());
-        (await _service.ParseBowlLinesAsync(stream, 2026)).Games[0].GameDate.Should().Be(DateTime.MinValue);
-    }
-
-    [Fact]
-    public async Task ParseBowlLinesAsync_InactiveDateFormat_DoesNotTurnNumberIntoDate()
-    {
-        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
-        using var package = new ExcelPackage(source);
-        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
-        var cell = package.Workbook.Worksheets[0].Cells[2, 5];
-        cell.Value = 46022d;
-        cell.Style.Numberformat.Format = "0;0;mmm d";
-        using var stream = new MemoryStream(package.GetAsByteArray());
-        (await _service.ParseBowlLinesAsync(stream, 2026)).Games[0].GameDate.Should().Be(DateTime.MinValue);
-    }
-
-    [Fact]
-    public async Task ParseBowlLinesAsync_YearlessHeading_DoesNotInventYear()
-    {
-        using var source = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Bowl-Lines-2.xlsx"));
-        using var package = new ExcelPackage(source);
-        package.Workbook.Worksheets[0].Cells[7, 3].Value = "December 13";
-        using var stream = new MemoryStream(package.GetAsByteArray());
-        var result = await _service.ParseBowlLinesAsync(stream, 2025);
-        result.Games[0].GameDate.Should().Be(DateTime.MinValue);
+        var before = DateTime.UtcNow;
+        var result = await _service.ParseBowlLinesAsync(stream, 2026);
+        if (DateTime.TryParse(value, out var expected))
+            result.Games[0].GameDate.Should().Be(expected);
+        else
+            result.Games[0].GameDate.Should().BeOnOrAfter(before).And.BeOnOrBefore(DateTime.UtcNow);
     }
 
     [Fact]

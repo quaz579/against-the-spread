@@ -71,8 +71,15 @@ public class BowlPicksFunction
                 await missingResponse.WriteAsJsonAsync(new { error = $"Bowl lines workbook not found for {userPicks.Year}" });
                 return missingResponse;
             }
+            var storedLines = await _storageService.GetBowlLinesAsync(userPicks.Year, cancellationToken);
+            if (storedLines == null)
+            {
+                var missingResponse = req.CreateResponse(HttpStatusCode.NotFound);
+                await missingResponse.WriteAsJsonAsync(new { error = $"Bowl lines JSON not found for {userPicks.Year}" });
+                return missingResponse;
+            }
             using var seasonLines = new MemoryStream(workbook, writable: false);
-            var excelBytes = await _bowlExcelService.GenerateBowlPicksExcelAsync(userPicks, seasonLines, cancellationToken);
+            var excelBytes = await _bowlExcelService.GenerateBowlPicksExcelAsync(userPicks, seasonLines, storedLines, cancellationToken);
 
             var response = req.CreateResponse(HttpStatusCode.OK);
             response.Headers.Add("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
