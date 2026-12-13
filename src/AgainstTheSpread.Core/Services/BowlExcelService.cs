@@ -109,11 +109,31 @@ public class BowlExcelService : IBowlExcelService
     private static bool TryReadDate(ExcelRange cell, out DateTime date)
     {
         if (cell.Value is DateTime typed) { date = typed; return true; }
-        var text = cell.Text.Trim();
-        // Never let DateTime.TryParse silently substitute the current year.
         date = default;
-        var hasYear = System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\d)\d{4}(?!\d)") ||
-                      System.Text.RegularExpressions.Regex.IsMatch(text, @"^\s*\d{1,2}/\d{1,2}/\d{2}\s*$");
+        // EPPlus loads Excel date cells as numbers. Only interpret numbers with
+        // a date-like format; plain numbers and time-only cells are not dates.
+        if (cell.Value is double serial)
+        {
+            var format = System.Text.RegularExpressions.Regex.Replace(cell.Style.Numberformat.Format,
+                "\"[^\"]*\"|\\\\.|\\[[^\\]]*\\]", "").ToLowerInvariant();
+            if (format.Contains('d') && format.Contains('m') &&
+                serial >= (cell.Worksheet.Workbook.Date1904 ? 0 : 61))
+            {
+                try
+                {
+                    date = DateTime.FromOADate(serial + (cell.Worksheet.Workbook.Date1904 ? 1462 : 0));
+                    return true;
+                }
+                catch (ArgumentException) { return false; }
+            }
+            return false;
+        }
+        var text = cell.Text.Trim();
+        // Exact formats require all three components, avoiding current-year defaults.
+        string[] shortYearFormats = { "M/d/yy", "M-d-yy", "MMM d, yy", "MMMM d, yy", "MMM d yy", "MMMM d yy", "d MMM yy", "d MMMM yy" };
+        if (DateTime.TryParseExact(text, shortYearFormats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out date))
+            return true;
+        var hasYear = System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\d)\d{4}(?!\d)");
         return hasYear && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     }
 

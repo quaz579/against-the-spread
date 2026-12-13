@@ -208,6 +208,36 @@ public class BowlExcelServiceTests
         result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
     }
 
+    [Theory]
+    [InlineData("mmm d")]
+    [InlineData("m/d")]
+    public async Task ParseBowlLinesAsync_ExcelSerialWithYearlessDisplay_PreservesFullDate(string format)
+    {
+        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        using var package = new ExcelPackage(source);
+        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
+        var cell = package.Workbook.Worksheets[0].Cells[2, 5];
+        cell.Value = new DateTime(2025, 12, 31).ToOADate();
+        cell.Style.Numberformat.Format = format;
+        using var stream = new MemoryStream(package.GetAsByteArray());
+        var result = await _service.ParseBowlLinesAsync(stream, 2026);
+        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
+    }
+
+    [Theory]
+    [InlineData("12-31-25")]
+    [InlineData("Dec 31, 25")]
+    public async Task ParseBowlLinesAsync_LegacyExplicitShortYearFormats_PreserveDate(string value)
+    {
+        using var source = CreateBowlLinesExcel(new() { ("Bowl", "Favorite", -3m, "Underdog") });
+        using var package = new ExcelPackage(source);
+        package.Workbook.Worksheets[0].Cells[1, 5].Value = "Date";
+        package.Workbook.Worksheets[0].Cells[2, 5].Value = value;
+        using var stream = new MemoryStream(package.GetAsByteArray());
+        var result = await _service.ParseBowlLinesAsync(stream, 2026);
+        result.Games[0].GameDate.Should().Be(new DateTime(2025, 12, 31));
+    }
+
     [Fact]
     public async Task ParseBowlLinesAsync_YearlessHeading_DoesNotInventYear()
     {
