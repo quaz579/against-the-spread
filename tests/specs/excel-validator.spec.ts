@@ -28,7 +28,8 @@ async function writeWorkbook(configure: (worksheet: ExcelJS.Worksheet) => void):
 }
 
 function populateValidWorksheet(worksheet: ExcelJS.Worksheet): void {
-  worksheet.getCell('C3').value = `Name: ${EXPECTED_NAME}`;
+  worksheet.getCell('C3').value = 'Name:';
+  worksheet.getCell('C4').value = EXPECTED_NAME;
   worksheet.getRow(5).values = [null, null, 'Favorite', null, null, 'Underdog', 'Winner Against the Spread', 'Confidence Points', 'Outright Winner'];
   worksheet.getRow(6).values = [null, null, 'Falcons', -1.5, 'vs', 'Hawks', 'Falcons', 1, 'Hawks'];
   worksheet.getRow(7).values = [null, null, 'Bears', -2, 'at', 'Wolves', 'Bears', 2, 'Wolves'];
