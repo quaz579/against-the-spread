@@ -272,7 +272,7 @@ public class BowlExcelService : IBowlExcelService
         else if (games.Count < layoutGames)
             sheet.DeleteRow(firstRow + games.Count, layoutGames - games.Count);
 
-        sheet.Cells[3, 3].Value = $"Name: {userPicks.Name}";
+        sheet.Cells[4, 3].Value = userPicks.Name;
         for (var i = 0; i < games.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();

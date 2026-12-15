@@ -90,7 +90,10 @@ public class BowlPicksExportIntegrationTests
         var sheet = output.Workbook.Worksheets.Single();
         var reference = layout.Workbook.Worksheets[0];
         sheet.Name.Should().Be("Bowl Picks");
-        sheet.Cells[3, 3].Text.Should().Be("Name: Integration Entrant");
+        sheet.Cells[3, 3].Text.Should().Be("Name:");
+        sheet.Cells[4, 3].Text.Should().Be("Integration Entrant");
+        sheet.Cells[4, 3].Style.Fill.BackgroundColor.Rgb.Should().Be("FFFFFF00");
+        sheet.Cells[4, 3].StyleID.Should().Be(reference.Cells[4, 3].StyleID);
         sheet.MergedCells.Should().Contain("C3:F3").And.Contain("C4:F4").And.Contain($"C{count + 7}:D{count + 7}");
         sheet.Cells[5, 7].Text.Should().Be("Winner Against the Spread");
         sheet.Cells[5, 8].Text.Should().Be("Confidence Points");

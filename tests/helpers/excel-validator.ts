@@ -222,9 +222,13 @@ export async function validateBowlPicksExcel(
       };
     }
 
-    const actualName = worksheet.getCell('C3').value;
-    if (actualName !== `Name: ${expectedName}`) {
-      errors.push(`C3 name should be "Name: ${expectedName}" but was "${observedValue(actualName)}"`);
+    const label = worksheet.getCell('C3').value;
+    if (label !== 'Name:') {
+      errors.push(`C3 label should be "Name:" but was "${observedValue(label)}"`);
+    }
+    const actualName = worksheet.getCell('C4').value;
+    if (actualName !== expectedName) {
+      errors.push(`C4 name should be "${expectedName}" but was "${observedValue(actualName)}"`);
     }
     BOWL_HEADERS.forEach((expectedHeader, index) => {
       const cell = worksheet.getRow(5).getCell(index + 3);
